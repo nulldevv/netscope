@@ -1,40 +1,90 @@
 # NetScope
 
-NetScope is a local-first network monitoring service with a FastAPI backend, SQLite persistence, adapter-based protocol support, a WebSocket channel, and a dark responsive dashboard.
+NetScope — локальная панель для мониторинга роутера и домашней сети. Она сохраняет историю в SQLite и показывает доступность роутера, задержку, потери пакетов и данные о трафике, которые отдаёт прошивка.
 
-## Run locally
+![Dashboard NetScope с графиками WAN, задержкой и состоянием сети](docs/screenshots/dashboard.png)
+
+*На скриншотах показана панель с демонстрационными данными.*
+
+## Что можно отслеживать
+
+| Раздел | Что показывает |
+| --- | --- |
+| **Dashboard** | Трафик WAN, задержку и потери пакетов, доступность роутера, состояние WAN и LAN |
+| **Devices** | Список устройств, IP и MAC, скорости скачивания и отдачи, объём трафика и график по выбранному устройству |
+| **Traffic** | Историю скоростей и объём трафика по WAN и устройствам |
+| **Тест скорости** | Замер до сервера LibreSpeed в Москве и переход к Speedtest by Ookla. Есть поддержка встраивания собственного Speedtest Custom |
+
+Для графиков и объёмов доступны периоды **всё время**, **30**, **15**, **5** и **1 минута**. Текущие статусы WAN и LAN отображаются отдельно от истории.
+
+## Запуск на Windows
+
+Понадобятся Git и Python. Рекомендуется Python 3.12, как в Docker-образе. Локальный запуск также проверен на Python 3.11. Выполните в PowerShell:
 
 ```powershell
+git clone https://github.com/nulldevv/netscope.git
 cd netscope
-python -m pip install -r requirements.txt
-Copy-Item .env.example .env
-uvicorn backend.main:app --reload
+
+if (-not (Test-Path .env)) {
+    $netScopeKey = New-Object byte[] 32
+    $netScopeRandom = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $netScopeRandom.GetBytes($netScopeKey)
+        $netScopeSecret = [Convert]::ToBase64String($netScopeKey)
+        (Get-Content .env.example) -replace '^SECRET_KEY=.*$', "SECRET_KEY=$netScopeSecret" |
+            Set-Content -Encoding ascii .env
+    } finally {
+        $netScopeRandom.Dispose()
+    }
+}
+
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open `http://127.0.0.1:8000`. The default local bearer token is `netscope-local-token`, which can be changed in `.env`.
+Откройте [панель NetScope](http://127.0.0.1:8000/). База создастся при первом запуске. Чтобы остановить сервер, нажмите `Ctrl+C` в PowerShell.
 
-## Run with Docker
+### Запуск через Docker
+
+Понадобится Docker с Compose. После клонирования выполните блок создания `.env` из инструкции выше, затем запустите контейнеры из папки проекта:
 
 ```powershell
-docker compose up --build
+docker compose up --build -d
+docker compose logs -f netscope
 ```
 
-## Data model and adapters
+Панель откроется по тому же адресу. База хранится в папке `data` на хосте. Для остановки выполните `docker compose down`. Для ICMP-проверок в контейнере нужна утилита `ping`, например из пакета `iputils-ping`. При нативном запуске NetScope использует системный `ping`.
 
-ICMP collects reachability, latency and packet loss. Compatible Xiaomi firmware supplies router uptime, WAN connection state, LAN interface enablement, WAN byte counters, and device traffic. NetScope calculates WAN speeds from consecutive counters and uses the firmware's reported per-device rates. Unsupported or missing metrics appear as N/A. SNMP, SSH and the generic HTTP API are placeholders in this build.
+## Подключение роутера
 
-Dashboard, Devices and Traffic share a period selector for all stored history or the last 30, 15, 5 or 1 minute. Volume totals count valid counter increases between samples inside the period. A missing measurement or counter reset leaves a gap in the total. NetScope starts device history at the first collection with the updated adapter.
+1. В панели откройте **Routers** и введите название и IP-адрес роутера. Адрес можно посмотреть в поле «Основной шлюз» команды `ipconfig` или на странице управления роутером.
+2. Для Xiaomi выберите **Xiaomi MiWiFi** и введите пароль веб-админки. Поле логина для MiWiFi не требуется. Для проверки доступности другого устройства можно выбрать **ICMP**.
+3. Нажмите **Test connection**, затем **Save router**. У уже сохранённого роутера параметры подключения меняются через **Edit**.
+4. Вернитесь в **Dashboard**. Скорость WAN по счётчикам появляется после двух замеров. По умолчанию сбор выполняется примерно раз в 30 секунд. Интервал настраивается через `COLLECTION_INTERVAL_SECONDS` в `.env` и применяется после перезапуска.
 
-For a saved Xiaomi router, open **Routers → Edit**, select **Xiaomi MiWiFi** or **Auto detect**, and enter the password used on the router's local administration page. Use **Test connection** to check the entered password, then **Save router** to enable monitoring. Login uses the firmware's password challenge automatically. Polling uses the local web interface over HTTP. Telnet is unnecessary.
+Проверенная модель MiWiFi — **Xiaomi R4ACv2** с прошивкой **3.0.129**. Список доступных полей зависит от прошивки. `N/A` означает, что роутер не передал нужные данные или замеров за период пока недостаточно. SNMP, SSH и универсальный HTTP API пока не собирают метрики.
 
-**Тест скорости** measures download, upload, HTTPS latency and jitter from the browser to the public HOSTKEY LibreSpeed server in Moscow. Measurements run on demand and transfer up to 128 MiB using generated test data. Leaving the page or selecting **Отменить** stops the active measurement.
+![Трафик устройств с историей выбранного клиента](docs/screenshots/devices.png)
 
-The **Speedtest by Ookla** option opens the official Speedtest.net site in a new tab. To use an embedded test, enter the HTTPS URL of a Speedtest Custom test you manage and authorize this NetScope address in its Embedded Test URLs.
+Для графика клиента нажмите **«График»** в его строке. Объём рассчитывается по изменению счётчиков между сохранёнными замерами внутри выбранного периода. История начинается с первого сбора данных.
 
-Run NetScope on localhost and set a private `SECRET_KEY` before saving router credentials on a fresh installation. It derives the encryption key for the stored credentials. If you change it later, re-enter the saved router passwords.
+## Тест скорости
 
-## Test
+На вкладке **«Тест скорости»** выберите **LibreSpeed · HOSTKEY** и нажмите **«Начать замер»**. Тест измеряет входящую и исходящую скорость, задержку и джиттер от браузера до сервера в Москве. Один запуск использует до 128 МиБ трафика.
+
+Пункт **Speedtest by Ookla** открывает официальный сайт в новой вкладке. Чтобы запускать Ookla внутри панели, укажите HTTPS-адрес собственного **Speedtest Custom** и добавьте адрес NetScope в настройку **Embedded Test URLs** у Ookla.
+
+![Тест скорости в NetScope с выбором LibreSpeed и Ookla](docs/screenshots/speedtest.png)
+
+## Локальные данные и проверка
+
+- `.env` содержит настройки приложения. Сохраните `SECRET_KEY` при переносе базы. После замены ключа понадобится повторно ввести сохранённые пароли роутеров.
+- `data/netscope.db` содержит настройки роутеров и историю. Оставляйте панель доступной только локально. В поставляемой веб-панели используется локальный токен из шаблона `.env.example`.
+- После запуска описание FastAPI доступно на [локальной странице API](http://127.0.0.1:8000/docs).
+
+Чтобы запустить тесты в окружении проекта:
 
 ```powershell
-pytest -q
+.\.venv\Scripts\python.exe -m pytest -q
 ```
