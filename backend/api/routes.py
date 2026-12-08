@@ -52,7 +52,16 @@ def _validate_connection(host: str, protocol: str) -> None:
 
 
 def _save_credentials(item: Router, payload: RouterCreate | RouterConnectionUpdate) -> None:
-    if not any((payload.username, payload.secret, payload.snmp_version, payload.snmp_community)):
+    options = (item.snmp_options or {}).copy()
+    for field in ("snmp_version", "snmp_user", "snmp_auth_protocol", "snmp_use_privacy", "snmp_wan", "snmp_lan"):
+        if field in payload.model_fields_set:
+            options[field] = getattr(payload, field)
+    if options.get("snmp_wan") and options["snmp_wan"] == options.get("snmp_lan"):
+        raise HTTPException(422, "WAN и LAN должны быть разными интерфейсами")
+    if options:
+        item.snmp_options = options
+    if not any((payload.username, payload.secret, payload.snmp_version, payload.snmp_community,
+                payload.snmp_auth_key, payload.snmp_privacy_key)):
         return
     credentials = item.credentials or RouterCredentials()
     item.credentials = credentials
@@ -64,6 +73,10 @@ def _save_credentials(item: Router, payload: RouterCreate | RouterConnectionUpda
         credentials.snmp_version = payload.snmp_version
     if payload.snmp_community:
         credentials.snmp_community_encrypted = encrypt_secret(payload.snmp_community)
+    if payload.snmp_auth_key:
+        credentials.snmp_auth_encrypted = encrypt_secret(payload.snmp_auth_key)
+    if payload.snmp_privacy_key:
+        credentials.snmp_privacy_encrypted = encrypt_secret(payload.snmp_privacy_key)
 
 
 @router.post("/routers", response_model=RouterRead, status_code=201, dependencies=[Depends(require_token)])
@@ -104,14 +117,21 @@ def delete_router(router_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/routers/{router_id}/test", response_model=dict, dependencies=[Depends(require_token)])
-async def test_router(router_id: int, db: Session = Depends(get_db)):
+async def test_router(router_id: int, payload: RouterConnectionUpdate | None = None, db: Session = Depends(get_db)):
     item = _router(db, router_id)
-    _validate_connection(item.host, item.protocol)
+    protocol = payload.protocol if payload else item.protocol
+    _validate_connection(item.host, protocol)
     try:
         credentials = read_credentials(item)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
-    results = await adapter_manager.probe(item.host, credentials, item.protocol)
+    if payload:
+        secrets = {"secret", "snmp_community", "snmp_auth_key", "snmp_privacy_key"}
+        credentials.update({
+            key: value for key, value in payload.model_dump(exclude_unset=True, exclude={"protocol"}).items()
+            if key not in secrets or value
+        })
+    results = await adapter_manager.probe(item.host, credentials, protocol)
     return {"router_id": item.id, "host": item.host, "protocols": results}
 
 
@@ -140,7 +160,14 @@ def device(device_id: int, db: Session = Depends(get_db)):
 def interfaces(router_id: int | None = None, db: Session = Depends(get_db)):
     query = select(NetworkInterface)
     if router_id: query = query.where(NetworkInterface.router_id == router_id)
-    return [{"id": x.id, "router_id": x.router_id, "name": x.name, "status": x.status, "speed_mbps": x.speed_mbps} for x in db.scalars(query).all()]
+    return [{
+        "id": row.id, "router_id": row.router_id, "name": row.name, "description": row.description,
+        "status": row.status, "speed_mbps": row.speed_mbps, "last_sample_at": row.last_sample_at,
+        "index": (row.snmp_sample or {}).get("index"),
+        "series": (row.snmp_sample or {}).get("series"),
+        "download_bps": (row.snmp_sample or {}).get("download_bps"),
+        "upload_bps": (row.snmp_sample or {}).get("upload_bps"),
+    } for row in db.scalars(query.order_by(NetworkInterface.id)).all()]
 
 
 @router.get("/connections", dependencies=[Depends(require_token)])
@@ -212,7 +239,7 @@ def dashboard(router_id: int | None = None, db: Session = Depends(get_db)):
     if not router_item:
         return {"router": None, "metrics": metrics, "data_status": "No router configured"}
     capabilities = router_item.capabilities
-    if capabilities.get("miwifi_traffic"):
+    if capabilities.get("miwifi_traffic") or capabilities.get("snmp_traffic"):
         wan = db.scalar(select(TrafficMetric).where(
             TrafficMetric.router_id == router_item.id, TrafficMetric.interface_name == "WAN",
         ).order_by(TrafficMetric.recorded_at.desc(), TrafficMetric.id.desc()).limit(1))
@@ -227,18 +254,18 @@ def dashboard(router_id: int | None = None, db: Session = Depends(get_db)):
     if latency:
         metrics.update(latency_ms=latency.latency_ms, packet_loss=latency.packet_loss)
     interfaces = db.scalars(select(NetworkInterface.status).where(NetworkInterface.router_id == router_item.id)).all()
-    if interfaces:
+    if capabilities.get("snmp_interface_count") is not None:
         metrics["active_interfaces"] = interfaces.count("up")
     metrics.update(
         connected_devices=capabilities.get("miwifi_clients"),
-        uptime_seconds=capabilities.get("miwifi_uptime_seconds"),
-        wan_status=capabilities.get("miwifi_wan_status"),
-        lan_status=capabilities.get("miwifi_lan_status"),
+        uptime_seconds=capabilities.get("snmp_uptime_seconds", capabilities.get("miwifi_uptime_seconds")),
+        wan_status=capabilities.get("snmp_wan_status", capabilities.get("miwifi_wan_status")),
+        lan_status=capabilities.get("snmp_lan_status", capabilities.get("miwifi_lan_status")),
     )
     return {
         "router": {"id": router_item.id, "name": router_item.name, "host": router_item.host, "status": router_item.status},
         "metrics": metrics,
-        "data_status": capabilities.get("miwifi_message") or "Availability via ICMP. Configure a supported adapter for more data.",
+        "data_status": capabilities.get("snmp_message") or capabilities.get("miwifi_message") or "Availability via ICMP. Configure a supported adapter for more data.",
     }
 
 

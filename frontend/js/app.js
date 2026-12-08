@@ -120,7 +120,8 @@ const trafficFields = ['download_bps', 'upload_bps'];
 async function selectedRouter() {
   const routers = await api('/routers');
   const selected = routers.find(router => router.id === state.routerId)
-    || routers.find(router => router.capabilities.miwifi_traffic || router.capabilities.miwifi_clients != null)
+    || routers.find(router => router.capabilities.miwifi_traffic || router.capabilities.miwifi_clients != null
+      || router.capabilities.snmp_interface_count != null)
     || routers[0];
   return { routers, selected };
 }
@@ -169,6 +170,7 @@ function statusLabel(value) {
   const translated = {
     Connecting: 'Подключается', Connected: 'Подключён', 'Connection failed': 'Ошибка подключения',
     Disconnected: 'Отключён', Enabled: 'Включена', Disabled: 'Выключена',
+    'Link up': 'Интерфейс активен', 'Link down': 'Линк недоступен',
   };
   return translated[value] || 'N/A';
 }
@@ -195,7 +197,7 @@ async function renderDashboard(revision) {
       ${card('Устройств онлайн', fmt(m.connected_devices), 'По данным роутера', 'laptop')}
       ${card('Задержка', fmt(m.latency_ms, ' ms'), 'Потери пакетов ' + fmt(m.packet_loss, '%'), 'gauge')}
       ${trafficVolumeCards(telemetry.wan, periods[state.period])}
-      ${card('Время работы', fmt(m.uptime_seconds, ' с'), 'По данным роутера', 'clock')}
+      ${card('Время работы', fmt(m.uptime_seconds, ' с'), selected.capabilities.snmp_uptime_seconds != null ? 'SNMP-агент' : 'По данным роутера', 'clock')}
     </div>
     <div class="grid chart-grid">
       ${chartPanel('WAN · скорость', 'trafficChart', telemetry.wan_points, trafficFields)}
@@ -204,6 +206,7 @@ async function renderDashboard(revision) {
     <div class="grid panel-row">
       <section class="card">
         <div class="section-heading"><h2>Состояние сети</h2><span>${escapeHtml(selected.name)}</span></div>
+        ${selected.capabilities.snmp_message ? `<p class="muted">${escapeHtml(dashboard.data_status)}</p>` : ''}
         <div class="list">
           <div class="list-row"><span>Роутер</span><b>${escapeHtml(dashboard.router?.status || 'N/A')}</b></div>
           <div class="list-row"><span>WAN · интернет</span><b>${statusLabel(m.wan_status)}</b></div>
@@ -297,7 +300,47 @@ async function renderTrafficPage(revision, scrollToChart) {
   if (scrollToChart) document.querySelector('#device-history')?.scrollIntoView({ block: 'nearest' });
 }
 
-const monitoringPages = ['dashboard', 'devices', 'traffic', 'events', 'alerts'];
+async function renderInterfaces(revision) {
+  const { routers, selected } = await selectedRouter();
+  if (revision !== state.revision) return;
+  if (!selected) {
+    shell('<div class="empty">Добавьте роутер в разделе Routers.</div>');
+    return;
+  }
+  const rows = await api(`/interfaces?router_id=${selected.id}`);
+  if (revision !== state.revision) return;
+  const fresh = selected.capabilities.snmp_interface_count != null;
+  const labels = { up: 'Активен', down: 'Недоступен', 'lower layer down': 'Недоступен', dormant: 'Ожидает', testing: 'Тестируется', 'not present': 'Отсутствует' };
+  shell(`
+    ${routers.length > 1 ? '<div class="toolbar"><label>Роутер <select id="interfaces-router"></select></label></div>' : ''}
+    <section class="card table-wrap">
+      <div class="section-heading"><h2>Интерфейсы IF-MIB</h2><span>${escapeHtml(selected.name)}</span></div>
+      <p class="muted">${escapeHtml(selected.capabilities.snmp_message || 'Таблица заполняется при подключении по SNMP.')}</p>
+      <table class="data-table">
+        <thead><tr><th>Индекс</th><th>Интерфейс</th><th>Роль</th><th>Линк</th><th>Скорость порта</th><th>RX</th><th>TX</th><th>Замер</th></tr></thead>
+        <tbody>${rows.map(row => `<tr>
+          <td>${fmt(row.index)}</td><td><b>${escapeHtml(row.name)}</b><br><small class="muted">${escapeHtml(row.description)}</small></td>
+          <td>${['WAN', 'LAN'].includes(row.series) ? row.series : '—'}</td>
+          <td>${fresh ? (labels[row.status] || 'N/A') : 'N/A'}</td><td>${fmt(row.speed_mbps, ' Мбит/с')}</td>
+          <td>${fmt(fresh && row.status !== 'unknown' ? row.download_bps : null, 'bps')}</td>
+          <td>${fmt(fresh && row.status !== 'unknown' ? row.upload_bps : null, 'bps')}</td>
+          <td>${utcDate(row.last_sample_at)?.toLocaleString() || '—'}</td>
+        </tr>`).join('') || '<tr><td colspan="8">Подтверждённых интерфейсов пока нет.</td></tr>'}</tbody>
+      </table>
+    </section>`);
+  const selector = document.querySelector('#interfaces-router');
+  if (selector) {
+    for (const router of routers) selector.add(new Option(`${router.name} · ${router.host}`, router.id));
+    selector.value = selected.id;
+    selector.onchange = () => {
+      state.routerId = Number(selector.value);
+      state.deviceId = null;
+      render('interfaces');
+    };
+  }
+}
+
+const monitoringPages = ['dashboard', 'devices', 'traffic', 'events', 'alerts', 'interfaces'];
 const titles = {
   dashboard: 'Dashboard', devices: 'Devices', traffic: 'Traffic', topology: 'Network topology',
   interfaces: 'Interfaces', events: 'Журнал сети', alerts: 'Оповещения', usage: 'Расход трафика',
@@ -316,6 +359,7 @@ async function render(page, scrollToChart = false) {
     else if (page === 'events') await renderIncidents(revision);
     else if (page === 'alerts') await renderNotifications(revision);
     else if (page === 'usage') await renderUsage(revision);
+    else if (page === 'interfaces') await renderInterfaces(revision);
     else if (page === 'routers') await renderRouters();
     else shell('<div class="empty">This view is ready for live adapter data. Configure a router to populate it.</div>');
     if (revision === state.revision) {

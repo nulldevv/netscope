@@ -1,10 +1,22 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class RouterCreate(BaseModel):
+class SnmpSettings(BaseModel):
+    snmp_version: Literal["v1", "v2c", "v3"] | None = None
+    snmp_community: str | None = None
+    snmp_user: str | None = None
+    snmp_auth_key: str | None = None
+    snmp_privacy_key: str | None = None
+    snmp_auth_protocol: Literal["sha1", "sha256"] | None = None
+    snmp_use_privacy: bool | None = None
+    snmp_wan: str | None = Field(default=None, max_length=255)
+    snmp_lan: str | None = Field(default=None, max_length=255)
+
+
+class RouterCreate(SnmpSettings):
     name: str = Field(min_length=1, max_length=120)
     host: str
     manufacturer: str | None = None
@@ -12,8 +24,6 @@ class RouterCreate(BaseModel):
     protocol: str = "auto"
     username: str | None = None
     secret: str | None = None
-    snmp_version: str | None = None
-    snmp_community: str | None = None
 
 
 class RouterRead(BaseModel):
@@ -26,15 +36,14 @@ class RouterRead(BaseModel):
     protocol: str
     status: str
     capabilities: dict[str, Any]
+    snmp_options: dict[str, Any] | None
     last_seen: datetime | None
 
 
-class RouterConnectionUpdate(BaseModel):
+class RouterConnectionUpdate(SnmpSettings):
     protocol: str
     username: str | None = None
     secret: str | None = None
-    snmp_version: str | None = None
-    snmp_community: str | None = None
 
 
 class DeviceRead(BaseModel):

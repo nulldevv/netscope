@@ -21,6 +21,7 @@ class Router(Base):
     protocol: Mapped[str] = mapped_column(String(30), default="auto")
     status: Mapped[str] = mapped_column(String(30), default="unknown")
     capabilities: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    snmp_options: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     credentials: Mapped["RouterCredentials | None"] = relationship(back_populates="router", cascade="all, delete-orphan")
@@ -34,6 +35,8 @@ class RouterCredentials(Base):
     secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     snmp_version: Mapped[str | None] = mapped_column(String(10), nullable=True)
     snmp_community_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    snmp_auth_encrypted: Mapped[str | None] = mapped_column(Text)
+    snmp_privacy_encrypted: Mapped[str | None] = mapped_column(Text)
     router: Mapped[Router] = relationship(back_populates="credentials")
 
 
@@ -48,6 +51,7 @@ class NetworkInterface(Base):
     in_octets: Mapped[int | None] = mapped_column(Integer, nullable=True)
     out_octets: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_sample_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    snmp_sample: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
 
 class NetworkDevice(Base):
@@ -73,8 +77,9 @@ class TrafficMetric(Base):
     interface_name: Mapped[str] = mapped_column(String(120))
     download_bps: Mapped[float | None] = mapped_column(Float, nullable=True)
     upload_bps: Mapped[float | None] = mapped_column(Float, nullable=True)
-    total_download_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    total_upload_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_download_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    total_upload_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    counter_origin: Mapped[str | None] = mapped_column(String(80))
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 

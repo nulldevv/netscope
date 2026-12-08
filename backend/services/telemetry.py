@@ -54,6 +54,11 @@ def _counter_samples(metric, conditions, since: datetime | None, *, partition=No
         func.lag(metric.recorded_at).over(**chronological).label("prev_recorded_at"),
         func.row_number().over(**latest).label("newest"),
     ]
+    if metric is TrafficMetric:
+        columns.extend([
+            metric.counter_origin,
+            func.lag(metric.counter_origin).over(**chronological).label("prev_origin"),
+        ])
     if partition is not None:
         columns.append(partition)
     return _within(select(*columns).where(*conditions), metric, since).subquery()
@@ -61,13 +66,16 @@ def _counter_samples(metric, conditions, since: datetime | None, *, partition=No
 
 def _summary(samples):
     row = samples.c
+    consecutive = row.recorded_at > row.prev_recorded_at
+    if "counter_origin" in row:
+        consecutive &= row.counter_origin.is_not_distinct_from(row.prev_origin)
     return select(
         func.sum(case((
-            (row.recorded_at > row.prev_recorded_at) & (row.total_download_bytes >= row.prev_download),
+            consecutive & (row.total_download_bytes >= row.prev_download),
             row.total_download_bytes - row.prev_download,
         ))).label("download_bytes"),
         func.sum(case((
-            (row.recorded_at > row.prev_recorded_at) & (row.total_upload_bytes >= row.prev_upload),
+            consecutive & (row.total_upload_bytes >= row.prev_upload),
             row.total_upload_bytes - row.prev_upload,
         ))).label("upload_bytes"),
         func.max(case((row.newest == 1, row.download_bps))).label("download_bps"),

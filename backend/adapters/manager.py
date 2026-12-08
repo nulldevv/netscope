@@ -31,6 +31,15 @@ class AdapterManager:
                     results[protocol]["device"] = result.data
                     if result.supported:
                         results[protocol]["capabilities"] = (await adapter.get_capabilities()).data
+                if protocol == "snmp" and result.supported:
+                    results[protocol]["device"] = result.data
+                    results[protocol]["capabilities"] = (await adapter.get_capabilities()).data
+                    interfaces = await adapter.get_interfaces()
+                    results[protocol]["interfaces"] = [
+                        {key: row[key] for key in ("index", "name", "description", "status", "speed_bps")}
+                        for row in interfaces.data or []
+                    ]
+                    results[protocol]["reason"] = interfaces.reason
             except Exception as exc:
                 results[protocol] = {"supported": False, "reason": f"Probe failed: {exc.__class__.__name__}"}
             finally:
