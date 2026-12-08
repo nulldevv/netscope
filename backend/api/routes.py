@@ -1,0 +1,249 @@
+import asyncio
+import ipaddress
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from sqlalchemy import desc, select
+from sqlalchemy.orm import Session
+
+from ..adapters import AdapterManager
+from ..database import get_db
+from ..models.entities import Alert, LatencyMetric, NetworkDevice, NetworkEvent, NetworkInterface, Router, RouterCredentials, TrafficMetric
+from ..schemas import DeviceRead, EventRead, RouterConnectionUpdate, RouterCreate, RouterRead
+from ..security.auth import require_token
+from ..security.crypto import encrypt_secret
+from ..services.router_credentials import read_credentials
+from ..services.telemetry import HistoryWindow, traffic_window
+from ..websocket.manager import WebSocketManager
+
+router = APIRouter(prefix="/api")
+adapter_manager = AdapterManager()
+ws_manager = WebSocketManager()
+
+
+def _router(db: Session, router_id: int) -> Router:
+    item = db.get(Router, router_id)
+    if not item:
+        raise HTTPException(404, "Router not found")
+    return item
+
+
+@router.get("/system")
+def system():
+    from ..config import get_settings
+    settings = get_settings()
+    return {"name": settings.app_name, "version": "0.1.0", "available_protocols": adapter_manager.available(), "auth": True}
+
+
+@router.get("/routers", response_model=list[RouterRead], dependencies=[Depends(require_token)])
+def list_routers(db: Session = Depends(get_db)):
+    return db.scalars(select(Router).order_by(Router.name)).all()
+
+
+def _validate_connection(host: str, protocol: str) -> None:
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError as exc:
+        raise HTTPException(422, "host must be a valid IP address") from exc
+    if not address.is_private and not address.is_loopback:
+        raise HTTPException(422, "Only private or loopback addresses are allowed")
+    if protocol != "auto" and protocol not in adapter_manager.registry:
+        raise HTTPException(422, "Unknown router protocol")
+
+
+def _save_credentials(item: Router, payload: RouterCreate | RouterConnectionUpdate) -> None:
+    if not any((payload.username, payload.secret, payload.snmp_version, payload.snmp_community)):
+        return
+    credentials = item.credentials or RouterCredentials()
+    item.credentials = credentials
+    if payload.username:
+        credentials.username = payload.username
+    if payload.secret:
+        credentials.secret_encrypted = encrypt_secret(payload.secret)
+    if payload.snmp_version:
+        credentials.snmp_version = payload.snmp_version
+    if payload.snmp_community:
+        credentials.snmp_community_encrypted = encrypt_secret(payload.snmp_community)
+
+
+@router.post("/routers", response_model=RouterRead, status_code=201, dependencies=[Depends(require_token)])
+def create_router(payload: RouterCreate, db: Session = Depends(get_db)):
+    _validate_connection(payload.host, payload.protocol)
+    item = Router(name=payload.name, host=payload.host, manufacturer=payload.manufacturer, model=payload.model, protocol=payload.protocol, status="unknown")
+    db.add(item)
+    _save_credentials(item, payload)
+    db.commit()
+    db.refresh(item)
+    return item
+
+
+@router.get("/routers/{router_id}", response_model=RouterRead, dependencies=[Depends(require_token)])
+def get_router(router_id: int, db: Session = Depends(get_db)):
+    return _router(db, router_id)
+
+
+@router.patch("/routers/{router_id}/connection", response_model=RouterRead, dependencies=[Depends(require_token)])
+def update_connection(router_id: int, payload: RouterConnectionUpdate, db: Session = Depends(get_db)):
+    item = _router(db, router_id)
+    _validate_connection(item.host, payload.protocol)
+    item.protocol = payload.protocol
+    item.capabilities = {}
+    _save_credentials(item, payload)
+    db.commit()
+    return item
+
+
+@router.delete("/routers/{router_id}", status_code=204, dependencies=[Depends(require_token)])
+def delete_router(router_id: int, db: Session = Depends(get_db)):
+    item = _router(db, router_id)
+    db.delete(item)
+    db.commit()
+
+
+@router.post("/routers/{router_id}/test", response_model=dict, dependencies=[Depends(require_token)])
+async def test_router(router_id: int, db: Session = Depends(get_db)):
+    item = _router(db, router_id)
+    _validate_connection(item.host, item.protocol)
+    try:
+        credentials = read_credentials(item)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    results = await adapter_manager.probe(item.host, credentials, item.protocol)
+    return {"router_id": item.id, "host": item.host, "protocols": results}
+
+
+@router.post("/routers/test", response_model=dict, dependencies=[Depends(require_token)])
+async def test_connection(payload: RouterCreate):
+    _validate_connection(payload.host, payload.protocol)
+    return {"protocols": await adapter_manager.probe(payload.host, payload.model_dump(), payload.protocol)}
+
+
+@router.get("/devices", response_model=list[DeviceRead], dependencies=[Depends(require_token)])
+def devices(router_id: int | None = Query(default=None), search: str | None = None, db: Session = Depends(get_db)):
+    query = select(NetworkDevice).order_by(desc(NetworkDevice.last_seen))
+    if router_id: query = query.where(NetworkDevice.router_id == router_id)
+    if search: query = query.where((NetworkDevice.name.ilike(f"%{search}%")) | (NetworkDevice.ip_address.ilike(f"%{search}%")) | (NetworkDevice.mac_address.ilike(f"%{search}%")))
+    return db.scalars(query).all()
+
+
+@router.get("/devices/{device_id}", response_model=DeviceRead, dependencies=[Depends(require_token)])
+def device(device_id: int, db: Session = Depends(get_db)):
+    item = db.get(NetworkDevice, device_id)
+    if not item: raise HTTPException(404, "Device not found")
+    return item
+
+
+@router.get("/interfaces", dependencies=[Depends(require_token)])
+def interfaces(router_id: int | None = None, db: Session = Depends(get_db)):
+    query = select(NetworkInterface)
+    if router_id: query = query.where(NetworkInterface.router_id == router_id)
+    return [{"id": x.id, "router_id": x.router_id, "name": x.name, "status": x.status, "speed_mbps": x.speed_mbps} for x in db.scalars(query).all()]
+
+
+@router.get("/connections", dependencies=[Depends(require_token)])
+def connections(router_id: int | None = None, db: Session = Depends(get_db)):
+    query = select(NetworkDevice).order_by(desc(NetworkDevice.last_seen))
+    if router_id:
+        query = query.where(NetworkDevice.router_id == router_id)
+    return [{"device_id": x.id, "router_id": x.router_id, "ip_address": x.ip_address, "mac_address": x.mac_address, "connection_type": x.connection_type, "source": x.source, "online": x.online} for x in db.scalars(query).all()]
+
+
+@router.get("/traffic", dependencies=[Depends(require_token)])
+def traffic(router_id: int | None = None, hours: int = Query(24, ge=1, le=720), db: Session = Depends(get_db)):
+    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    query = select(TrafficMetric).where(TrafficMetric.recorded_at >= since).order_by(TrafficMetric.recorded_at)
+    if router_id: query = query.where(TrafficMetric.router_id == router_id)
+    return [{"interface": x.interface_name, "download_bps": x.download_bps, "upload_bps": x.upload_bps, "total_download_bytes": x.total_download_bytes, "total_upload_bytes": x.total_upload_bytes, "recorded_at": x.recorded_at} for x in db.scalars(query).all()]
+
+
+@router.get("/history", dependencies=[Depends(require_token)])
+def history(router_id: int | None = None, hours: int = Query(24, ge=1, le=720), db: Session = Depends(get_db)):
+    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    latency = select(LatencyMetric).where(LatencyMetric.recorded_at >= since).order_by(LatencyMetric.recorded_at)
+    if router_id: latency = latency.where(LatencyMetric.router_id == router_id)
+    return [{"latency_ms": x.latency_ms, "packet_loss": x.packet_loss, "recorded_at": x.recorded_at} for x in db.scalars(latency).all()]
+
+
+@router.get("/telemetry", dependencies=[Depends(require_token)])
+def telemetry(
+    router_id: int,
+    window: HistoryWindow = HistoryWindow.ALL,
+    device_id: int | None = None,
+    include_latency: bool = False,
+    db: Session = Depends(get_db),
+):
+    _router(db, router_id)
+    if device_id is not None:
+        selected = db.get(NetworkDevice, device_id)
+        if selected is None or selected.router_id != router_id:
+            raise HTTPException(404, "Device not found on this router")
+    return traffic_window(db, router_id, window.start(), device_id=device_id, include_latency=include_latency)
+
+
+@router.get("/events", response_model=list[EventRead], dependencies=[Depends(require_token)])
+def events(
+    db: Session = Depends(get_db), router_id: int | None = None, window: HistoryWindow = HistoryWindow.ALL,
+):
+    query = select(NetworkEvent).order_by(desc(NetworkEvent.created_at), desc(NetworkEvent.id)).limit(100)
+    if router_id is not None:
+        query = query.where(NetworkEvent.router_id == router_id)
+    since = window.start()
+    if since is not None:
+        query = query.where(NetworkEvent.created_at >= since)
+    return db.scalars(query).all()
+
+
+@router.get("/alerts", dependencies=[Depends(require_token)])
+def alerts(db: Session = Depends(get_db)):
+    return db.scalars(select(Alert).order_by(desc(Alert.created_at))).all()
+
+
+@router.get("/dashboard", dependencies=[Depends(require_token)])
+def dashboard(router_id: int | None = None, db: Session = Depends(get_db)):
+    router_item = db.get(Router, router_id) if router_id else db.scalar(select(Router).order_by(Router.id))
+    metrics = dict.fromkeys((
+        "download_bps", "upload_bps", "total_download_bytes", "total_upload_bytes",
+        "uptime_seconds", "connected_devices", "latency_ms", "packet_loss",
+        "wan_status", "lan_status", "active_interfaces",
+    ))
+    if not router_item:
+        return {"router": None, "metrics": metrics, "data_status": "No router configured"}
+    capabilities = router_item.capabilities
+    if capabilities.get("miwifi_traffic"):
+        wan = db.scalar(select(TrafficMetric).where(
+            TrafficMetric.router_id == router_item.id, TrafficMetric.interface_name == "WAN",
+        ).order_by(TrafficMetric.recorded_at.desc(), TrafficMetric.id.desc()).limit(1))
+        if wan:
+            metrics.update(
+                download_bps=wan.download_bps, upload_bps=wan.upload_bps,
+                total_download_bytes=wan.total_download_bytes, total_upload_bytes=wan.total_upload_bytes,
+            )
+    latency = db.scalar(select(LatencyMetric).where(
+        LatencyMetric.router_id == router_item.id,
+    ).order_by(LatencyMetric.recorded_at.desc()).limit(1))
+    if latency:
+        metrics.update(latency_ms=latency.latency_ms, packet_loss=latency.packet_loss)
+    interfaces = db.scalars(select(NetworkInterface.status).where(NetworkInterface.router_id == router_item.id)).all()
+    if interfaces:
+        metrics["active_interfaces"] = interfaces.count("up")
+    metrics.update(
+        connected_devices=capabilities.get("miwifi_clients"),
+        uptime_seconds=capabilities.get("miwifi_uptime_seconds"),
+        wan_status=capabilities.get("miwifi_wan_status"),
+        lan_status=capabilities.get("miwifi_lan_status"),
+    )
+    return {
+        "router": {"id": router_item.id, "name": router_item.name, "host": router_item.host, "status": router_item.status},
+        "metrics": metrics,
+        "data_status": capabilities.get("miwifi_message") or "Availability via ICMP. Configure a supported adapter for more data.",
+    }
+
+
+@router.websocket("/ws/live")
+async def live(websocket: WebSocket):
+    await ws_manager.connect(websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        ws_manager.disconnect(websocket)

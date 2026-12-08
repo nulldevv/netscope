@@ -1,0 +1,38 @@
+from .base import RouterAdapter
+from .http import HttpApiAdapter
+from .local import ArpAdapter, DhcpAdapter, UpnpAdapter
+from .ping import IcmpAdapter
+from .snmp import SnmpAdapter
+from .ssh import SshAdapter
+from .xiaomi import XiaomiMiWiFiAdapter
+
+
+class AdapterManager:
+    registry = {"snmp": SnmpAdapter, "ssh": SshAdapter, "http": HttpApiAdapter, "icmp": IcmpAdapter, "arp": ArpAdapter, "dhcp": DhcpAdapter, "upnp": UpnpAdapter, "xiaomi": XiaomiMiWiFiAdapter}
+
+    def create(self, protocol: str, host: str, credentials: dict | None = None) -> RouterAdapter:
+        adapter_cls = self.registry.get(protocol)
+        if not adapter_cls:
+            raise ValueError(f"Unsupported protocol: {protocol}")
+        return adapter_cls(host, credentials)
+
+    def available(self) -> list[str]:
+        return sorted(self.registry)
+
+    async def probe(self, host: str, credentials: dict | None = None, selected: str = "auto") -> dict[str, dict]:
+        results = {}
+        protocols = self.available() if selected == "auto" else [selected]
+        for protocol in protocols:
+            adapter = self.create(protocol, host, credentials)
+            try:
+                result = await adapter.connect()
+                results[protocol] = {"supported": result.supported, "reason": result.reason}
+                if protocol == "xiaomi":
+                    results[protocol]["device"] = result.data
+                    if result.supported:
+                        results[protocol]["capabilities"] = (await adapter.get_capabilities()).data
+            except Exception as exc:
+                results[protocol] = {"supported": False, "reason": f"Probe failed: {exc.__class__.__name__}"}
+            finally:
+                await adapter.disconnect()
+        return results

@@ -1,0 +1,34 @@
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+
+from .api import router
+from .database import Base, engine
+from .collectors.engine import MonitoringEngine
+from .api.routes import ws_manager
+
+
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    engine_task = MonitoringEngine(ws_manager.broadcast)
+    await engine_task.start()
+    try:
+        yield
+    finally:
+        await engine_task.stop()
+
+
+app = FastAPI(title="NetScope API", version="0.1.0", lifespan=lifespan)
+app.include_router(router)
+
+frontend = Path(__file__).resolve().parents[1] / "frontend"
+if frontend.exists():
+    app.mount("/", StaticFiles(directory=frontend, html=True), name="frontend")
