@@ -3,12 +3,12 @@ import ipaddress
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, update
 from sqlalchemy.orm import Session
 
 from ..adapters import AdapterManager
 from ..database import get_db
-from ..models.entities import Alert, LatencyMetric, NetworkDevice, NetworkEvent, NetworkInterface, Router, RouterCredentials, TrafficMetric
+from ..models.entities import Alert, ConnectivityIncident, LatencyMetric, NetworkDevice, NetworkEvent, NetworkInterface, Router, RouterCredentials, TrafficMetric
 from ..schemas import DeviceRead, EventRead, RouterConnectionUpdate, RouterCreate, RouterRead
 from ..security.auth import require_token
 from ..security.crypto import encrypt_secret
@@ -96,6 +96,9 @@ def update_connection(router_id: int, payload: RouterConnectionUpdate, db: Sessi
 @router.delete("/routers/{router_id}", status_code=204, dependencies=[Depends(require_token)])
 def delete_router(router_id: int, db: Session = Depends(get_db)):
     item = _router(db, router_id)
+    db.execute(update(ConnectivityIncident).where(
+        ConnectivityIncident.router_id == router_id, ConnectivityIncident.ended_at.is_(None),
+    ).values(ended_at=datetime.now(timezone.utc), ended_reason="removed"))
     db.delete(item)
     db.commit()
 

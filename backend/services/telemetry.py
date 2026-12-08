@@ -76,7 +76,7 @@ def _summary(samples):
     )
 
 
-def traffic_window(db: Session, router_id: int, since: datetime | None, *, device_id: int | None, include_latency: bool) -> dict:
+def traffic_summaries(db: Session, router_id: int, since: datetime | None) -> tuple[dict, list[dict]]:
     wan = TrafficMetric
     wan_conditions = (wan.router_id == router_id, wan.interface_name == "WAN")
     wan_samples = _counter_samples(wan, wan_conditions, since)
@@ -84,11 +84,18 @@ def traffic_window(db: Session, router_id: int, since: datetime | None, *, devic
     client_ids = select(NetworkDevice.id).where(NetworkDevice.router_id == router_id)
     client_samples = _counter_samples(devices, (devices.device_id.in_(client_ids),), since, partition=devices.device_id)
     summaries = _summary(client_samples).add_columns(client_samples.c.device_id).group_by(client_samples.c.device_id)
+    return dict(db.execute(_summary(wan_samples)).mappings().one()), [dict(row) for row in db.execute(summaries).mappings()]
+
+
+def traffic_window(db: Session, router_id: int, since: datetime | None, *, device_id: int | None, include_latency: bool) -> dict:
+    wan, devices = TrafficMetric, DeviceTrafficMetric
+    wan_conditions = (wan.router_id == router_id, wan.interface_name == "WAN")
+    wan_totals, device_totals = traffic_summaries(db, router_id, since)
     speed_fields = ("download_bps", "upload_bps")
     return {
-        "wan": dict(db.execute(_summary(wan_samples)).mappings().one()),
+        "wan": wan_totals,
         "wan_points": _points(db, wan, wan_conditions, since, speed_fields),
-        "devices": [dict(row) for row in db.execute(summaries).mappings()],
+        "devices": device_totals,
         "device_points": _points(db, devices, (devices.device_id == device_id,), since, speed_fields) if device_id else [],
         "latency": _points(
             db, LatencyMetric, (LatencyMetric.router_id == router_id,), since, ("latency_ms", "packet_loss"),

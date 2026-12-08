@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -6,8 +7,13 @@ from sqlalchemy import select
 from ..adapters import AdapterManager
 from ..config import get_settings
 from ..database import SessionLocal
-from ..models.entities import LatencyMetric, NetworkEvent, Router
+from ..models.entities import LatencyMetric, Router
+from ..services.incidents import IncidentTracker
+from .internet import internet_reachable
 from .miwifi import MiWiFiCollector
+
+
+logger = logging.getLogger(__name__)
 
 
 class MonitoringEngine:
@@ -15,6 +21,7 @@ class MonitoringEngine:
         self.broadcast = broadcast
         self.adapters = AdapterManager()
         self.miwifi = MiWiFiCollector()
+        self.incidents = IncidentTracker()
         self.task: asyncio.Task | None = None
         self.running = False
 
@@ -36,24 +43,40 @@ class MonitoringEngine:
     async def run(self):
         interval = max(get_settings().collection_interval_seconds, 5)
         while self.running:
-            await self.collect_once()
+            try:
+                await self.collect_once()
+            except Exception as error:
+                logger.error("Monitoring cycle failed (%s)", type(error).__name__)
             await asyncio.sleep(interval)
 
     async def collect_once(self):
         with SessionLocal() as db:
             routers = db.scalars(select(Router)).all()
-            for router_id in self.miwifi.sessions.keys() - {item.id for item in routers}:
+            ids = {item.id for item in routers}
+            self.incidents.forget_removed(ids)
+            for router_id in self.miwifi.sessions.keys() - ids:
                 await self.miwifi.discard(router_id)
             for item in routers:
                 adapter = self.adapters.create("icmp", item.host)
                 result = await adapter.health_check()
                 telemetry = await self.miwifi.collect(db, item)
                 now = datetime.now(timezone.utc)
-                previous_status = item.status
-                item.status = "online" if result.supported or telemetry else "offline"
+                probe = result.data or {}
+                loss = probe.get("packet_loss")
+                reachable = True if result.supported or telemetry else False if loss == 100 else None
+                item.status = {True: "online", False: "offline", None: "unknown"}[reachable]
                 item.last_seen = now if item.status == "online" else item.last_seen
-                db.add(LatencyMetric(router_id=item.id, latency_ms=(result.data or {}).get("latency_ms"), packet_loss=(result.data or {}).get("packet_loss"), recorded_at=now))
-                if previous_status != item.status:
-                    db.add(NetworkEvent(router_id=item.id, event_type="Router Online" if item.status == "online" else "Router Offline", severity="INFO" if item.status == "online" else "CRITICAL", message=f"{item.name} is {item.status}", created_at=now))
+                latency = probe.get("latency_ms")
+                db.add(LatencyMetric(router_id=item.id, latency_ms=latency, packet_loss=loss, recorded_at=now))
+                self.incidents.observe(db, "router", reachable, now, item)
+                icmp = True if result.supported else False if loss == 100 and telemetry else None
+                self.incidents.observe(db, "icmp", icmp, now, item)
+                wan = item.capabilities.get("miwifi_wan_status") if telemetry else None
+                wan_health = {"Connected": True, "Disconnected": False, "Connection failed": False}.get(wan)
+                self.incidents.observe(db, "wan", wan_health, now, item)
                 db.commit()
-                await self.broadcast({"type": "router_health", "router_id": item.id, "status": item.status, "latency_ms": (result.data or {}).get("latency_ms")})
+                await self.broadcast({"type": "router_health", "router_id": item.id, "status": item.status, "latency_ms": latency})
+            if routers and get_settings().internet_checks_enabled:
+                internet = await internet_reachable()
+                self.incidents.observe(db, "internet", internet, datetime.now(timezone.utc))
+                db.commit()

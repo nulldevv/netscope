@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..adapters.xiaomi import XiaomiMiWiFiAdapter
-from ..models.entities import DeviceTrafficMetric, NetworkDevice, Router, TrafficMetric
+from ..models.entities import DeviceTrafficMetric, NetworkDevice, NetworkEvent, Router, TrafficMetric
 from ..services.router_credentials import read_credentials
 
 
@@ -66,10 +66,11 @@ def _mac_address(value: object) -> str | None:
     return None
 
 
-def store_devices(db: Session, router_id: int, devices: list, now: datetime) -> tuple[int | None, dict[str, NetworkDevice]]:
+def store_devices(db: Session, router: Router, devices: list, now: datetime) -> tuple[int | None, dict[str, NetworkDevice]]:
     existing = {row.mac_address: row for row in db.scalars(select(NetworkDevice).where(
-        NetworkDevice.router_id == router_id, NetworkDevice.source == "xiaomi",
+        NetworkDevice.router_id == router.id, NetworkDevice.source == "xiaomi",
     ))}
+    has_baseline = bool(existing) or router.capabilities.get("miwifi_clients") is not None
     seen: dict[str, NetworkDevice] = {}
     for entry in devices:
         if not isinstance(entry, dict):
@@ -80,12 +81,15 @@ def store_devices(db: Session, router_id: int, devices: list, now: datetime) -> 
             continue
         row = existing.get(mac)
         if row is None:
-            row = NetworkDevice(router_id=router_id, source="xiaomi", mac_address=mac, first_seen=now, last_seen=now)
+            row = NetworkDevice(router_id=router.id, source="xiaomi", mac_address=mac, first_seen=now, last_seen=now)
             existing[mac] = row
             name = entry.get("name") or entry.get("oname")
             if isinstance(name, str):
                 row.name = name[:120]
             db.add(row)
+            if has_baseline and online in ("1", "True"):
+                db.add(NetworkEvent(router_id=router.id, event_type="device_joined", severity="INFO",
+                                    message=f"{router.name} — новое устройство: {row.name or mac}", created_at=now))
         seen[mac] = row
         row.online = online in ("1", "True")
         address = _device_ip(entry.get("ip"))
@@ -196,7 +200,7 @@ class MiWiFiCollector:
         count = None
         known_devices = {}
         if devices.supported:
-            count, known_devices = store_devices(db, router.id, devices.data, now)
+            count, known_devices = store_devices(db, router, devices.data, now)
         per_device = metrics.get("dev")
         # On R4ACv2 the device-list rates use the same bytes/s as misystem/status.
         fallback = devices.data if devices.supported and connected.data.get("model") == "R4ACv2" else []
@@ -219,4 +223,4 @@ class MiWiFiCollector:
         }
         router.manufacturer = router.manufacturer or "Xiaomi"
         router.model = router.model or connected.data.get("model")
-        return status.supported or devices.supported
+        return status.supported or devices.supported or interfaces.supported

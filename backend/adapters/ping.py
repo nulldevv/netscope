@@ -2,7 +2,6 @@ import asyncio
 import platform
 import re
 import subprocess
-import time
 
 from .base import AdapterResult, RouterAdapter
 
@@ -16,18 +15,20 @@ class IcmpAdapter(RouterAdapter):
         return result
 
     async def health_check(self) -> AdapterResult:
-        command = ["ping", "-n" if platform.system() == "Windows" else "-c", "1", "-w" if platform.system() == "Windows" else "-W", "1000" if platform.system() == "Windows" else "1", self.host]
-        started = time.perf_counter()
+        windows = platform.system() == "Windows"
+        command = ["ping", "-n" if windows else "-c", "1", "-w" if windows else "-W", "1000" if windows else "1", self.host]
         try:
             proc = await asyncio.to_thread(subprocess.run, command, capture_output=True, timeout=3, check=False)
-            if proc.returncode != 0:
-                return AdapterResult(False, {"latency_ms": None, "packet_loss": 100}, "Host did not respond to ICMP")
-            text = proc.stdout.decode(errors="ignore")
-            match = re.search(r"(?:time[=<]|Average = )\s*([0-9.]+)", text, re.I)
-            latency = float(match.group(1)) if match else (time.perf_counter() - started) * 1000
-            return AdapterResult(True, {"latency_ms": round(latency, 2), "packet_loss": 0})
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return AdapterResult(False, {"latency_ms": None, "packet_loss": 100}, str(exc))
+        except (OSError, subprocess.TimeoutExpired):
+            return AdapterResult(False, reason="Could not run the local ping command")
+        if proc.returncode not in (0, 1):
+            return AdapterResult(False, reason="The local ping command failed")
+        output = proc.stdout.decode("cp866" if windows else "utf-8", errors="replace")
+        timing = re.search(r"(?:time|время)\s*[=<]\s*(\d+(?:[.,]\d+)?)", output, re.I)
+        if proc.returncode == 1 or (windows and not timing and not re.search(r"\bTTL=\d+", output, re.I)):
+            return AdapterResult(False, {"latency_ms": None, "packet_loss": 100}, "Host did not respond to ICMP")
+        latency = float(timing[1].replace(",", ".")) if timing else None
+        return AdapterResult(True, {"latency_ms": latency, "packet_loss": 0})
 
     async def get_device_info(self) -> AdapterResult: return await self._unsupported("get_device_info")
     async def get_interfaces(self) -> AdapterResult: return await self._unsupported("get_interfaces")

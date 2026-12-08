@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from .api import router
+from .api.network_reports import report_router
 from .database import Base, engine
 from .collectors.engine import MonitoringEngine
 from .api.routes import ws_manager
@@ -28,6 +29,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="NetScope API", version="0.1.0", lifespan=lifespan)
 app.include_router(router)
+app.include_router(report_router)
 
 frontend = Path(__file__).resolve().parents[1] / "frontend"
 if frontend.exists():

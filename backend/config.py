@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     secret_key: str = "change-me-in-production"
     access_token: str = "netscope-local-token"
     collection_interval_seconds: int = 30
+    internet_checks_enabled: bool = True
     dashboard_refresh_seconds: int = 5
     history_retention_days: int = 30
     allow_private_networks: bool = True

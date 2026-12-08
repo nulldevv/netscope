@@ -297,10 +297,11 @@ async function renderTrafficPage(revision, scrollToChart) {
   if (scrollToChart) document.querySelector('#device-history')?.scrollIntoView({ block: 'nearest' });
 }
 
-const monitoringPages = ['dashboard', 'devices', 'traffic'];
+const monitoringPages = ['dashboard', 'devices', 'traffic', 'events', 'alerts'];
 const titles = {
   dashboard: 'Dashboard', devices: 'Devices', traffic: 'Traffic', topology: 'Network topology',
-  interfaces: 'Interfaces', events: 'Events', settings: 'Settings', routers: 'Routers', speedtest: 'Тест скорости',
+  interfaces: 'Interfaces', events: 'Журнал сети', alerts: 'Оповещения', usage: 'Расход трафика',
+  settings: 'Settings', routers: 'Routers', speedtest: 'Тест скорости',
 };
 
 async function render(page, scrollToChart = false) {
@@ -312,6 +313,9 @@ async function render(page, scrollToChart = false) {
     if (page === 'dashboard') await renderDashboard(revision);
     else if (page === 'traffic' || page === 'devices') await renderTrafficPage(revision, scrollToChart);
     else if (page === 'speedtest') renderSpeedtest();
+    else if (page === 'events') await renderIncidents(revision);
+    else if (page === 'alerts') await renderNotifications(revision);
+    else if (page === 'usage') await renderUsage(revision);
     else if (page === 'routers') await renderRouters();
     else shell('<div class="empty">This view is ready for live adapter data. Configure a router to populate it.</div>');
     if (revision === state.revision) {
@@ -339,7 +343,9 @@ for (const button of document.querySelectorAll('.nav-item')) {
 }
 document.querySelector('#refresh').onclick = () => render(state.page);
 render(state.page);
+pollNotifications();
 setInterval(() => {
   if (monitoringPages.includes(state.page) && !document.querySelector('#app :focus')) render(state.page);
+  pollNotifications();
 }, 15000);
 window.lucide?.createIcons();
