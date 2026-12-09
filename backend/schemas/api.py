@@ -16,7 +16,13 @@ class SnmpSettings(BaseModel):
     snmp_lan: str | None = Field(default=None, max_length=255)
 
 
-class RouterCreate(SnmpSettings):
+class MonitoringProtocolSettings(SnmpSettings):
+    openwrt_scheme: Literal["http", "https"] | None = None
+    openwrt_wan: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_.:@-]+$")
+    openwrt_lan: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_.:@-]+$")
+
+
+class RouterCreate(MonitoringProtocolSettings):
     name: str = Field(min_length=1, max_length=120)
     host: str
     manufacturer: str | None = None
@@ -37,10 +43,12 @@ class RouterRead(BaseModel):
     status: str
     capabilities: dict[str, Any]
     snmp_options: dict[str, Any] | None
+    openwrt_options: dict[str, Any] | None
+    username: str | None
     last_seen: datetime | None
 
 
-class RouterConnectionUpdate(SnmpSettings):
+class RouterConnectionUpdate(MonitoringProtocolSettings):
     protocol: str
     username: str | None = None
     secret: str | None = None

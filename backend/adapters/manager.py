@@ -1,6 +1,7 @@
 from .base import RouterAdapter
 from .http import HttpApiAdapter
 from .local import ArpAdapter, DhcpAdapter, UpnpAdapter
+from .openwrt import OpenWrtAdapter
 from .ping import IcmpAdapter
 from .snmp import SnmpAdapter
 from .ssh import SshAdapter
@@ -8,7 +9,11 @@ from .xiaomi import XiaomiMiWiFiAdapter
 
 
 class AdapterManager:
-    registry = {"snmp": SnmpAdapter, "ssh": SshAdapter, "http": HttpApiAdapter, "icmp": IcmpAdapter, "arp": ArpAdapter, "dhcp": DhcpAdapter, "upnp": UpnpAdapter, "xiaomi": XiaomiMiWiFiAdapter}
+    registry = {
+        "snmp": SnmpAdapter, "ssh": SshAdapter, "http": HttpApiAdapter, "icmp": IcmpAdapter,
+        "arp": ArpAdapter, "dhcp": DhcpAdapter, "upnp": UpnpAdapter, "xiaomi": XiaomiMiWiFiAdapter,
+        "openwrt": OpenWrtAdapter,
+    }
 
     def create(self, protocol: str, host: str, credentials: dict | None = None) -> RouterAdapter:
         adapter_cls = self.registry.get(protocol)
@@ -21,7 +26,7 @@ class AdapterManager:
 
     async def probe(self, host: str, credentials: dict | None = None, selected: str = "auto") -> dict[str, dict]:
         results = {}
-        protocols = self.available() if selected == "auto" else [selected]
+        protocols = [name for name in self.available() if name != "openwrt"] if selected == "auto" else [selected]
         for protocol in protocols:
             adapter = self.create(protocol, host, credentials)
             try:
@@ -31,7 +36,7 @@ class AdapterManager:
                     results[protocol]["device"] = result.data
                     if result.supported:
                         results[protocol]["capabilities"] = (await adapter.get_capabilities()).data
-                if protocol == "snmp" and result.supported:
+                if protocol in ("snmp", "openwrt") and result.supported:
                     results[protocol]["device"] = result.data
                     results[protocol]["capabilities"] = (await adapter.get_capabilities()).data
                     interfaces = await adapter.get_interfaces()

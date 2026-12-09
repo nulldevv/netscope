@@ -11,6 +11,7 @@ from ..models.entities import LatencyMetric, Router
 from ..services.incidents import IncidentTracker
 from .internet import internet_reachable
 from .miwifi import MiWiFiCollector
+from .openwrt import collect_openwrt
 from .snmp import collect_snmp
 
 
@@ -63,6 +64,8 @@ class MonitoringEngine:
                 telemetry = await self.miwifi.collect(db, item)
                 if not telemetry:
                     telemetry = await collect_snmp(db, item)
+                if not telemetry:
+                    telemetry = await collect_openwrt(db, item)
                 now = datetime.now(timezone.utc)
                 probe = result.data or {}
                 loss = probe.get("packet_loss")
@@ -74,7 +77,8 @@ class MonitoringEngine:
                 self.incidents.observe(db, "router", reachable, now, item)
                 icmp = True if result.supported else False if loss == 100 and telemetry else None
                 self.incidents.observe(db, "icmp", icmp, now, item)
-                wan = (item.capabilities.get("miwifi_wan_status") or item.capabilities.get("snmp_wan_status")) if telemetry else None
+                wan = (item.capabilities.get("miwifi_wan_status") or item.capabilities.get("snmp_wan_status")
+                       or item.capabilities.get("openwrt_wan_status")) if telemetry else None
                 wan_health = {"Connected": True, "Disconnected": False, "Connection failed": False,
                               "Link up": True, "Link down": False}.get(wan)
                 self.incidents.observe(db, "wan", wan_health, now, item)

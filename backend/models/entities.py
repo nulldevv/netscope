@@ -22,9 +22,14 @@ class Router(Base):
     status: Mapped[str] = mapped_column(String(30), default="unknown")
     capabilities: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     snmp_options: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    openwrt_options: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     credentials: Mapped["RouterCredentials | None"] = relationship(back_populates="router", cascade="all, delete-orphan")
+
+    @property
+    def username(self) -> str | None:
+        return self.credentials.username if self.credentials else None
 
 
 class RouterCredentials(Base):
@@ -51,7 +56,7 @@ class NetworkInterface(Base):
     in_octets: Mapped[int | None] = mapped_column(Integer, nullable=True)
     out_octets: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_sample_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    snmp_sample: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    interface_sample: Mapped[dict[str, Any] | None] = mapped_column("snmp_sample", JSON)
 
 
 class NetworkDevice(Base):

@@ -12,7 +12,8 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from backend.adapters.snmp import EXTENDED, IF_TABLE, ORDINARY, SnmpAdapter
-from backend.collectors.snmp import _store_sample, collect_snmp, counter_delta
+from backend.collectors.interface_samples import counter_delta, store_interface_sample
+from backend.collectors.snmp import collect_snmp
 from backend.database import Base
 from backend.models.entities import NetworkInterface, Router, RouterCredentials, TrafficMetric
 from backend.security.crypto import encrypt_secret
@@ -142,9 +143,9 @@ def test_snmp_counter_origins_do_not_mix_traffic():
                   "discontinuity": 0, "input": (2**32 - 10, 32), "output": None}
         db.add(TrafficMetric(router_id=router.id, interface_name="WAN",
                              recorded_at=now - timedelta(seconds=3), total_download_bytes=900))
-        _store_sample(db, row, sample, 5000, now, "WAN")
-        _store_sample(db, row, {**sample, "input": (20, 32)}, 5200, now + timedelta(seconds=2), "WAN")
-        _store_sample(db, row, {**sample, "input": (40, 32)}, 5, now + timedelta(seconds=4), "WAN")
+        store_interface_sample(db, row, sample, 5000, now, "WAN", source="snmp")
+        store_interface_sample(db, row, {**sample, "input": (20, 32)}, 5200, now + timedelta(seconds=2), "WAN", source="snmp")
+        store_interface_sample(db, row, {**sample, "input": (40, 32)}, 5, now + timedelta(seconds=4), "WAN", source="snmp")
         db.commit()
         samples = db.scalars(select(TrafficMetric).order_by(TrafficMetric.recorded_at)).all()
         assert [point.download_bps for point in samples] == [None, None, 120, None]

@@ -17,6 +17,7 @@ def read_credentials(router: Router) -> dict:
             "snmp_auth_key": decrypt_secret(credentials.snmp_auth_encrypted),
             "snmp_privacy_key": decrypt_secret(credentials.snmp_privacy_encrypted),
             **(router.snmp_options or {}),
+            **(router.openwrt_options or {}),
         }
     except InvalidToken as exc:
         raise ValueError("Re-enter the router credentials. The saved values could not be decrypted.") from exc

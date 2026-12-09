@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     access_token: str = "netscope-local-token"
     collection_interval_seconds: int = 30
     internet_checks_enabled: bool = True
+    openwrt_ca_file: str | None = None
     dashboard_refresh_seconds: int = 5
     history_retention_days: int = 30
     allow_private_networks: bool = True
