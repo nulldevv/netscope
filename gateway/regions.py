@@ -18,6 +18,15 @@ CATALOG = ROOT / "data" / "vpn-regions.json"
 switch_lock = Lock()
 
 
+def restore_region_label(label: str) -> str:
+    """Recover labels from the old Windows import that decoded UTF-8 as CP1251."""
+    try:
+        recovered = label.encode("cp1251").decode("utf-8")
+    except UnicodeError:
+        return label
+    return recovered if re.search(r"[А-Яа-яЁё]", recovered) else label
+
+
 def load_regions():
     try:
         catalog = json.loads(CATALOG.read_text(encoding="utf-8-sig"))
@@ -30,7 +39,10 @@ def load_regions():
             raise ValueError()
         for code, region in regions.items():
             if (not re.fullmatch(r"[a-z0-9_-]{1,20}", code) or not isinstance(region["label"], str)
-                    or not 1 <= len(region["label"]) <= 72 or not isinstance(region["vless"], dict)):
+                    or not isinstance(region["vless"], dict)):
+                raise ValueError()
+            region["label"] = restore_region_label(region["label"])
+            if not 1 <= len(region["label"]) <= 72:
                 raise ValueError()
         return profile, router, distro, regions
     except FileNotFoundError:

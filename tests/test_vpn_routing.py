@@ -87,3 +87,21 @@ def test_region_switch_restores_original_profile_on_reconnect_failure(monkeypatc
         regions.switch_region("fi")
     assert attempts == [{**saved, "vless": next_outbound}, saved]
     assert json.loads(profile.read_text()) == saved
+
+
+def test_region_catalog_recovers_labels_from_the_old_windows_import(monkeypatch, tmp_path):
+    monkeypatch.setattr(regions, "CATALOG", tmp_path / "vpn-regions.json")
+    profile = tmp_path / "netscope-vpn.json"
+    monkeypatch.setattr(regions, "select_profile", lambda _: profile)
+    monkeypatch.setattr(regions, "read_profile", lambda _: (None, None, None, VLESS))
+    label = "Германия"
+    catalog = {"profile": profile.name, "regions": {
+        "de": {"label": label.encode("utf-8").decode("cp1251"), "vless": VLESS},
+        "custom": {"label": "Praha · Чехия", "vless": {}},
+        "uk": {"label": "United Kingdom", "vless": {}},
+    }}
+    regions.CATALOG.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
+
+    assert regions.list_regions() == [
+        ("de", label, True), ("custom", "Praha · Чехия", False), ("uk", "United Kingdom", False),
+    ]
