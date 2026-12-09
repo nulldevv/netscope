@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>VPN-шлюз NetScope</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <script src="/js/vpn.js" defer></script>
+</head>
+<body class="vpn-config">
+  <section class="card">
+    <div class="section-heading"><h2>VLESS через L2TP</h2></div>
+    <p class="muted">Роутер подключается к шлюзу на ПК по L2TP. Шлюз передаёт трафик через ваш VLESS-сервер.</p>
+    <form id="vpn-form" class="form" autocomplete="off">
+      <label>Ссылка VLESS
+        <input id="vpn-link" type="password" placeholder="vless://…" autocomplete="off" spellcheck="false" required maxlength="8192">
+      </label>
+      <div class="vpn-addresses">
+        <label>Локальный IPv4 компьютера со шлюзом
+          <input id="vpn-host" type="text" placeholder="192.168.31.10" inputmode="decimal" required>
+        </label>
+        <label>Локальный IPv4 роутера
+          <input id="vpn-router" type="text" placeholder="192.168.31.1" inputmode="decimal" required>
+        </label>
+      </div>
+      <button class="primary" type="submit">Скачать конфигурацию</button>
+      <p id="vpn-error" role="alert" hidden></p>
+    </form>
+    <p class="muted">Ссылка обрабатывается в браузере. Скачанный файл содержит данные доступа.</p>
+  </section>
+  <section class="card" aria-labelledby="vpn-steps">
+    <div class="section-heading"><h2 id="vpn-steps">Подключение роутера</h2></div>
+    <p class="muted">Запустите шлюз в Linux или Ubuntu под WSL 2. Инструкция в README проекта в разделе «VPN-шлюз для стокового роутера».</p>
+    <p id="vpn-ready" role="status" hidden>Конфигурация сформирована. После запуска шлюза введите эти данные в разделе VPN вашего роутера.</p>
+    <dl id="vpn-fields" hidden>
+      <dt>Имя</dt><dd>NetScope</dd>
+      <dt>Тип протокола</dt><dd>L2TP</dd>
+      <dt>Сервер</dt><dd id="vpn-field-host"></dd>
+      <dt>Имя пользователя</dt><dd>netscope</dd>
+      <dt>Пароль</dt><dd id="vpn-field-password"></dd>
+    </dl>
+    <p class="muted">Обычный L2TP без IPsec подходит для доверенной локальной сети. Не открывайте UDP 1701 в интернет.</p>
+  </section>
+</body>
+</html>

@@ -69,6 +69,43 @@ docker compose logs -f netscope
 
 Проверенная модель MiWiFi — **Xiaomi R4ACv2** с прошивкой **3.0.129**. Список доступных полей зависит от прошивки. `N/A` означает, что роутер не передал нужные данные или замеров за период пока недостаточно.
 
+### VPN-шлюз для стокового роутера
+
+Роутер подключается к компьютеру по L2TP с логином и паролем. Компьютер пересылает IPv4-трафик из этого туннеля через VLESS. Подойдёт стоковая прошивка с клиентом обычного L2TP, которая умеет подключаться к серверу в LAN. Входящий участок L2TP без IPsec передаёт данные без шифрования. Используйте его только в доверенной локальной сети и не пробрасывайте UDP 1701 на WAN.
+
+1. В **VPN-шлюз** вставьте одну ссылку `vless://` с TLS или REALITY. Введите локальные IPv4 компьютера и роутера. Скачайте `netscope-vpn.json` и положите его в папку проекта. Ссылка обрабатывается в браузере, а скачанный JSON содержит секреты. Поддерживаются VLESS TCP, WebSocket, gRPC и HTTPUpgrade с TLS, а также TCP с REALITY.
+2. Подготовьте Linux на компьютере. На Windows 11 используйте Ubuntu в WSL 2. В файле `%UserProfile%\.wslconfig` требуется `networkingMode=mirrored` в секции `[wsl2]`. После правки выполните `wsl --shutdown` и откройте Ubuntu заново. Проверьте `wslinfo --networking-mode` и `ip -br -4 address` в Ubuntu. IPv4 из профиля должен отображаться в списке. [Сетевые режимы WSL](https://learn.microsoft.com/windows/wsl/networking)
+3. Установите зависимости в Ubuntu. Системный экземпляр `xl2tpd`, если он запускается при установке, нужно остановить, чтобы освободить UDP 1701 для шлюза NetScope.
+
+   ```sh
+   sudo apt update
+   sudo apt install python3 iproute2 nftables ppp xl2tpd
+   sudo systemctl disable --now xl2tpd
+   ```
+
+   Установите [sing-box 1.13 или новее](https://sing-box.sagernet.org/installation/package-manager/#manual-installation). Шлюз запускает свой экземпляр sing-box, поэтому отдельная служба sing-box ему не нужна.
+
+4. В Windows разрешите входящий UDP 1701 только с IP роутера. Выполните в PowerShell от администратора, подставив адреса из профиля.
+
+   ```powershell
+   New-NetFirewallHyperVRule -Name NetScopeL2TP -DisplayName 'NetScope L2TP' `
+       -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' `
+       -Direction Inbound -Action Allow -Protocol UDP -LocalPorts 1701 `
+       -LocalAddresses 192.168.31.10 -RemoteAddresses 192.168.31.1
+   ```
+
+5. Откройте PowerShell в папке проекта и запустите шлюз. Дождитесь строки `L2TP listening`. Оставьте окно открытым, пока нужен VPN.
+
+   ```powershell
+   wsl -d Ubuntu -u root --cd "$PWD" -- python3 gateway/run.py netscope-vpn.json
+   ```
+
+   На обычном Linux выполните `sudo python3 gateway/run.py netscope-vpn.json` в папке проекта. Если Linux использует входящий файрвол, разрешите UDP 1701 с IP роутера на LAN-адресе компьютера.
+
+6. На Mi Router откройте **Дополнительные настройки → VPN → Добавить сервис**. Укажите имя **NetScope**, тип **L2TP**, локальный IPv4 компьютера как сервер, логин `netscope` и пароль из панели. Включите профиль и проверьте внешний IP с устройства, которое роутер направляет в VPN. [Инструкция Xiaomi по L2TP](https://www.mi.com/global/support/faq/details/KA-541457/)
+
+Если шлюз выходит в интернет через этот же Mi Router, трафику самого ПК нужен прямой выход. В **Smart VPN → По устройствам**, если раздел доступен, добавьте только устройства, для которых нужен VPN, и оставьте ПК вне списка. Если прошивка направляет в туннель также исходящие соединения шлюза, понадобится отдельный интернет-канал для ПК. Иначе соединение с VLESS зациклится. Перед остановкой шлюза отключите профиль на роутере. Шлюз сам не меняет настройки роутера, и поведение клиентов при отключении зависит от прошивки.
+
 ### TP-Link, D-Link и другие модели с SNMP
 
 Примеры моделей, в документации которых заявлен SNMP: [TP-Link Omada ER605 v2](https://www.tp-link.com/th/business-networking/vpn-router/er605/v2/) и [D-Link DSR-250V2 / DSR-1000AC](https://support.dlink.com/resource/products/DSR-SERIES/DSR-250V2_500_1000AC_DATASHEET_v17.00_WW.pdf#page=7). Доступные поля зависят от прошивки и настроек агента. SNMPv1, v2c и v3 проверены на локальном тестовом агенте.

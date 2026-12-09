@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 /data/
+netscope-vpn*.json
 *.db
 *.db-*
 *.sqlite

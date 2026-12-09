@@ -346,7 +346,7 @@ const monitoringPages = ['dashboard', 'devices', 'traffic', 'events', 'alerts', 
 const titles = {
   dashboard: 'Dashboard', devices: 'Devices', traffic: 'Traffic', topology: 'Network topology',
   interfaces: 'Interfaces', events: 'Журнал сети', alerts: 'Оповещения', usage: 'Расход трафика',
-  settings: 'Settings', routers: 'Routers', speedtest: 'Тест скорости',
+  settings: 'Settings', routers: 'Routers', speedtest: 'Тест скорости', vpn: 'VPN-шлюз',
 };
 
 async function render(page, scrollToChart = false) {
@@ -358,6 +358,7 @@ async function render(page, scrollToChart = false) {
     if (page === 'dashboard') await renderDashboard(revision);
     else if (page === 'traffic' || page === 'devices') await renderTrafficPage(revision, scrollToChart);
     else if (page === 'speedtest') renderSpeedtest();
+    else if (page === 'vpn') shell('<iframe class="vpn-frame" title="Настройка VPN-шлюза" src="/vpn.html" sandbox="allow-scripts allow-forms allow-downloads"></iframe>');
     else if (page === 'events') await renderIncidents(revision);
     else if (page === 'alerts') await renderNotifications(revision);
     else if (page === 'usage') await renderUsage(revision);

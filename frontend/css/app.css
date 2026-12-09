@@ -7,6 +7,15 @@
 .speedtest-link { color: var(--cyan); } #speedtest-start:disabled { opacity: .65; cursor: wait; }
 
 button, input, select { font-family: inherit; }
+.vpn-frame { display: block; border: 0; width: 100%; height: max(720px, calc(100dvh - 170px)); }
+.vpn-config { display: block; min-height: 0; }
+.vpn-config .card { margin-bottom: 16px; }
+.vpn-config .form input { width: 100%; }
+.vpn-config .form button { justify-self: start; }
+.vpn-config p, .vpn-config li { font-size: 14px; line-height: 1.5; }
+.vpn-config a { color: var(--cyan); }
+.vpn-config [role="alert"] { color: var(--red); }
+.vpn-addresses { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
 .speed-providers { flex-wrap: wrap; }
 .speed-providers button[aria-pressed="true"] { border-color: var(--cyan); color: var(--cyan); }
 .speed-provider-link { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; text-decoration: none; }
