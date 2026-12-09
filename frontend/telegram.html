@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>Telegram — NetScope</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <script src="/js/telegram.js" defer></script>
+</head>
+<body class="vpn-config">
+  <main class="content telegram-config">
+    <a class="telegram-navigation" href="/">← NetScope</a>
+    <section class="card">
+      <div class="section-heading"><h2>Оповещения в Telegram</h2></div>
+      <p id="telegram-status" role="status" class="muted"></p>
+      <p>Создайте бота через <a href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer">BotFather</a>. Вставьте его токен и отправьте боту в личном чате команду <code id="telegram-pairing"></code>.</p>
+      <form class="form" id="telegram-form" autocomplete="off">
+        <label>Токен бота<input id="telegram-token" type="password" maxlength="160" spellcheck="false" autocomplete="off"></label>
+        <label>Chat ID<input id="telegram-chat" type="text" maxlength="20" spellcheck="false" autocomplete="off"></label>
+        <div class="telegram-actions">
+          <button id="telegram-find" type="button" class="secondary">Найти чат</button>
+          <button type="submit" class="primary">Сохранить</button>
+          <button id="telegram-test" type="button" class="secondary" disabled>Отправить тест</button>
+          <button id="telegram-disable" type="button" class="secondary" disabled>Отключить</button>
+        </div>
+        <p id="telegram-result" role="alert" hidden></p>
+        <p id="telegram-feedback" role="status" hidden></p>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

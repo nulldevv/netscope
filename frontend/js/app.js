@@ -368,6 +368,12 @@ async function render(page, scrollToChart = false) {
     else if (page === 'usage') await renderUsage(revision);
     else if (page === 'interfaces') await renderInterfaces(revision);
     else if (page === 'routers') await renderRouters();
+    else if (page === 'settings') shell(`
+      <section class="card">
+        <div class="section-heading"><h2>Telegram</h2></div>
+        <p class="muted">Отправляйте в Telegram сообщения об обрывах, восстановлении связи и новых устройствах.</p>
+        <a class="primary settings-link" href="/telegram.html">Настроить Telegram</a>
+      </section>`);
     else shell('<div class="empty">This view is ready for live adapter data. Configure a router to populate it.</div>');
     if (revision === state.revision) {
       document.querySelector('#last-updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
