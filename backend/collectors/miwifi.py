@@ -66,11 +66,14 @@ def _mac_address(value: object) -> str | None:
     return None
 
 
-def store_devices(db: Session, router: Router, devices: list, now: datetime) -> tuple[int | None, dict[str, NetworkDevice]]:
+def store_devices(
+    db: Session, router: Router, devices: list, now: datetime, *, source="xiaomi", complete=False,
+) -> tuple[int | None, dict[str, NetworkDevice]]:
     existing = {row.mac_address: row for row in db.scalars(select(NetworkDevice).where(
-        NetworkDevice.router_id == router.id, NetworkDevice.source == "xiaomi",
+        NetworkDevice.router_id == router.id, NetworkDevice.source == source,
     ))}
-    has_baseline = bool(existing) or router.capabilities.get("miwifi_clients") is not None
+    count_key = "miwifi_clients" if source == "xiaomi" else "web_clients"
+    has_baseline = bool(existing) or router.capabilities.get(count_key) is not None
     seen: dict[str, NetworkDevice] = {}
     for entry in devices:
         if not isinstance(entry, dict):
@@ -81,7 +84,7 @@ def store_devices(db: Session, router: Router, devices: list, now: datetime) -> 
             continue
         row = existing.get(mac)
         if row is None:
-            row = NetworkDevice(router_id=router.id, source="xiaomi", mac_address=mac, first_seen=now, last_seen=now)
+            row = NetworkDevice(router_id=router.id, source=source, mac_address=mac, first_seen=now, last_seen=now)
             existing[mac] = row
             name = entry.get("name") or entry.get("oname")
             if isinstance(name, str):
@@ -97,6 +100,9 @@ def store_devices(db: Session, router: Router, devices: list, now: datetime) -> 
             row.ip_address = address
         if row.online:
             row.last_seen = now
+    if complete and (seen or not devices):
+        for mac in existing.keys() - seen.keys():
+            existing[mac].online = False
     return (sum(row.online for row in seen.values()) if seen or not devices else None), existing
 
 

@@ -1,9 +1,26 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models.entities import NetworkInterface, TrafficMetric
+from ..models.entities import NetworkInterface, Router, TrafficMetric
+
+
+def store_interface_snapshot(db: Session, router: Router, rows: list[dict], now: datetime, *, source: str, label: str):
+    previous = {row.name: row for row in db.scalars(select(NetworkInterface).where(
+        NetworkInterface.router_id == router.id,
+    )) if (row.interface_sample or {}).get("source") == source}
+    for sample in rows:
+        row = previous.pop(sample["name"], None)
+        if row is None:
+            row = NetworkInterface(router_id=router.id, name=sample["name"])
+            db.add(row)
+        series = sample.get("role") or f"{label}:{sample['name']}"
+        store_interface_sample(db, row, sample, sample["uptime"], now, series, source=source)
+    for missing in previous.values():
+        missing.status = "unknown"
+        missing.interface_sample = {**missing.interface_sample, "identity": None}
 
 
 def counter_delta(previous: list[int], current: tuple[int, int], seconds: float, speed: int | None) -> int | None:
@@ -37,6 +54,7 @@ def store_interface_sample(
     old_uptime = previous.get("uptime")
     reset = (
         not previous or previous.get("source", "snmp") != source
+        or previous.get("series", series) != series
         or previous.get("identity", previous.get("label")) != identity
         or (uptime is not None and old_uptime is not None and uptime < old_uptime)
         or (discontinuity is not None and previous.get("discontinuity") is not None

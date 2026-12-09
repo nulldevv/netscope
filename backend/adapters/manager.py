@@ -1,5 +1,7 @@
+from .asus import AsusAdapter
 from .base import RouterAdapter
 from .http import HttpApiAdapter
+from .keenetic import KeeneticAdapter
 from .local import ArpAdapter, DhcpAdapter, UpnpAdapter
 from .openwrt import OpenWrtAdapter
 from .ping import IcmpAdapter
@@ -8,11 +10,15 @@ from .ssh import SshAdapter
 from .xiaomi import XiaomiMiWiFiAdapter
 
 
+WEB_PROBES = {"asus", "keenetic"}
+
+
 class AdapterManager:
     registry = {
         "snmp": SnmpAdapter, "ssh": SshAdapter, "http": HttpApiAdapter, "icmp": IcmpAdapter,
         "arp": ArpAdapter, "dhcp": DhcpAdapter, "upnp": UpnpAdapter, "xiaomi": XiaomiMiWiFiAdapter,
         "openwrt": OpenWrtAdapter,
+        "asus": AsusAdapter, "keenetic": KeeneticAdapter,
     }
 
     def create(self, protocol: str, host: str, credentials: dict | None = None) -> RouterAdapter:
@@ -26,7 +32,7 @@ class AdapterManager:
 
     async def probe(self, host: str, credentials: dict | None = None, selected: str = "auto") -> dict[str, dict]:
         results = {}
-        protocols = [name for name in self.available() if name != "openwrt"] if selected == "auto" else [selected]
+        protocols = [name for name in self.available() if name not in WEB_PROBES | {"openwrt"}] if selected == "auto" else [selected]
         for protocol in protocols:
             adapter = self.create(protocol, host, credentials)
             try:
@@ -36,6 +42,9 @@ class AdapterManager:
                     results[protocol]["device"] = result.data
                     if result.supported:
                         results[protocol]["capabilities"] = (await adapter.get_capabilities()).data
+                if protocol in WEB_PROBES and result.supported:
+                    results[protocol]["device"] = result.data
+                    results[protocol]["capabilities"] = (await adapter.get_capabilities()).data
                 if protocol in ("snmp", "openwrt") and result.supported:
                     results[protocol]["device"] = result.data
                     results[protocol]["capabilities"] = (await adapter.get_capabilities()).data

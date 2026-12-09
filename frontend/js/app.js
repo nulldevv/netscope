@@ -121,7 +121,8 @@ async function selectedRouter() {
   const routers = await api('/routers');
   const selected = routers.find(router => router.id === state.routerId)
     || routers.find(router => router.capabilities.miwifi_traffic || router.capabilities.miwifi_clients != null
-      || router.capabilities.snmp_interface_count != null || router.capabilities.openwrt_interface_count != null)
+      || router.capabilities.snmp_interface_count != null || router.capabilities.openwrt_interface_count != null
+      || router.capabilities.web_interface_count != null || router.capabilities.web_clients != null)
     || routers[0];
   return { routers, selected };
 }
@@ -206,9 +207,10 @@ async function renderDashboard(revision) {
     <div class="grid panel-row">
       <section class="card">
         <div class="section-heading"><h2>Состояние сети</h2><span>${escapeHtml(selected.name)}</span></div>
-        ${selected.capabilities.snmp_message || selected.capabilities.openwrt_message ? `<p class="muted">${escapeHtml(dashboard.data_status)}</p>` : ''}
+        ${selected.capabilities.snmp_message || selected.capabilities.openwrt_message || selected.capabilities.web_message ? `<p class="muted">${escapeHtml(dashboard.data_status)}</p>` : ''}
         <div class="list">
           ${selected.capabilities.openwrt_firmware ? `<div class="list-row"><span>Прошивка</span><b>OpenWrt ${escapeHtml(selected.capabilities.openwrt_firmware)}</b></div>` : ''}
+          ${selected.capabilities.web_firmware ? `<div class="list-row"><span>Прошивка</span><b>${escapeHtml(selected.capabilities.web_firmware)}</b></div>` : ''}
           <div class="list-row"><span>Роутер</span><b>${escapeHtml(dashboard.router?.status || 'N/A')}</b></div>
           <div class="list-row"><span>WAN · интернет</span><b>${statusLabel(m.wan_status)}</b></div>
           <div class="list-row"><span>LAN · локальный интерфейс</span><b>${statusLabel(m.lan_status)}</b></div>
@@ -308,16 +310,18 @@ async function renderInterfaces(revision) {
     shell('<div class="empty">Добавьте роутер в разделе Routers.</div>');
     return;
   }
-  const adapter = selected.protocol === 'openwrt' ? 'openwrt' : 'snmp';
+  const adapter = ['openwrt', 'asus', 'keenetic'].includes(selected.protocol) ? selected.protocol : 'snmp';
   const rows = (await api(`/interfaces?router_id=${selected.id}`)).filter(row => row.source === adapter);
   if (revision !== state.revision) return;
-  const fresh = selected.capabilities[`${adapter}_interface_count`] != null;
+  const capability = ['asus', 'keenetic'].includes(adapter) ? 'web' : adapter;
+  const fresh = selected.capabilities[`${capability}_interface_count`] != null;
+  const labelsByAdapter = { snmp: 'IF-MIB', openwrt: 'OpenWrt', asus: 'ASUSWRT', keenetic: 'KeeneticOS' };
   const labels = { up: 'Активен', down: 'Недоступен', 'lower layer down': 'Недоступен', dormant: 'Ожидает', testing: 'Тестируется', 'not present': 'Отсутствует' };
   shell(`
     ${routers.length > 1 ? '<div class="toolbar"><label>Роутер <select id="interfaces-router"></select></label></div>' : ''}
     <section class="card table-wrap">
-      <div class="section-heading"><h2>${adapter === 'openwrt' ? 'Интерфейсы OpenWrt' : 'Интерфейсы IF-MIB'}</h2><span>${escapeHtml(selected.name)}</span></div>
-      <p class="muted">${escapeHtml(selected.capabilities[`${adapter}_message`] || 'Таблица заполняется при подключении по SNMP или OpenWrt.')}</p>
+      <div class="section-heading"><h2>Интерфейсы ${labelsByAdapter[adapter]}</h2><span>${escapeHtml(selected.name)}</span></div>
+      <p class="muted">${escapeHtml(selected.capabilities[`${capability}_message`] || 'Таблица заполняется, когда адаптер получает данные об интерфейсах.')}</p>
       <table class="data-table">
         <thead><tr><th>Индекс</th><th>Интерфейс</th><th>Роль</th><th>Линк</th><th>Скорость порта</th><th>RX</th><th>TX</th><th>Замер</th></tr></thead>
         <tbody>${rows.map(row => `<tr>

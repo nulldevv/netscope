@@ -68,6 +68,12 @@ def _save_credentials(item: Router, payload: RouterCreate | RouterConnectionUpda
         raise HTTPException(422, "OpenWrt: WAN и LAN должны быть разными интерфейсами")
     if openwrt:
         item.openwrt_options = openwrt
+    web = (item.web_options or {}).copy()
+    for field in ("web_scheme", "web_port"):
+        if field in payload.model_fields_set:
+            web[field] = getattr(payload, field)
+    if web:
+        item.web_options = web
     if not any((payload.username, payload.secret, payload.snmp_version, payload.snmp_community,
                 payload.snmp_auth_key, payload.snmp_privacy_key)):
         return
@@ -248,7 +254,7 @@ def dashboard(router_id: int | None = None, db: Session = Depends(get_db)):
     if not router_item:
         return {"router": None, "metrics": metrics, "data_status": "No router configured"}
     capabilities = router_item.capabilities
-    if any(capabilities.get(key) for key in ("miwifi_traffic", "snmp_traffic", "openwrt_traffic")):
+    if any(capabilities.get(key) for key in ("miwifi_traffic", "snmp_traffic", "openwrt_traffic", "web_traffic")):
         wan = db.scalar(select(TrafficMetric).where(
             TrafficMetric.router_id == router_item.id, TrafficMetric.interface_name == "WAN",
         ).order_by(TrafficMetric.recorded_at.desc(), TrafficMetric.id.desc()).limit(1))
@@ -269,16 +275,18 @@ def dashboard(router_id: int | None = None, db: Session = Depends(get_db)):
         metrics["active_interfaces"] = sum((sample or {}).get("source", "snmp") == "snmp" for _, sample in interfaces)
     elif capabilities.get("openwrt_interface_count") is not None:
         metrics["active_interfaces"] = capabilities.get("openwrt_active_interfaces")
+    elif capabilities.get("web_interface_count") is not None:
+        metrics["active_interfaces"] = capabilities.get("web_active_interfaces")
     metrics.update(
-        connected_devices=capabilities.get("miwifi_clients"),
-        uptime_seconds=capabilities.get("openwrt_uptime_seconds", capabilities.get("snmp_uptime_seconds", capabilities.get("miwifi_uptime_seconds"))),
-        wan_status=capabilities.get("openwrt_wan_status", capabilities.get("snmp_wan_status", capabilities.get("miwifi_wan_status"))),
-        lan_status=capabilities.get("openwrt_lan_status", capabilities.get("snmp_lan_status", capabilities.get("miwifi_lan_status"))),
+        connected_devices=capabilities.get("web_clients", capabilities.get("miwifi_clients")),
+        uptime_seconds=capabilities.get("web_uptime_seconds", capabilities.get("openwrt_uptime_seconds", capabilities.get("snmp_uptime_seconds", capabilities.get("miwifi_uptime_seconds")))),
+        wan_status=capabilities.get("web_wan_status", capabilities.get("openwrt_wan_status", capabilities.get("snmp_wan_status", capabilities.get("miwifi_wan_status")))),
+        lan_status=capabilities.get("web_lan_status", capabilities.get("openwrt_lan_status", capabilities.get("snmp_lan_status", capabilities.get("miwifi_lan_status")))),
     )
     return {
         "router": {"id": router_item.id, "name": router_item.name, "host": router_item.host, "status": router_item.status},
         "metrics": metrics,
-        "data_status": capabilities.get("openwrt_message") or capabilities.get("snmp_message") or capabilities.get("miwifi_message")
+        "data_status": capabilities.get("web_message") or capabilities.get("openwrt_message") or capabilities.get("snmp_message") or capabilities.get("miwifi_message")
         or "Availability via ICMP. Configure a supported adapter for more data.",
     }
 

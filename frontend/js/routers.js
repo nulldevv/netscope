@@ -28,6 +28,8 @@ async function renderRouters() {
           <label>Protocol<select name="protocol">
             <option value="auto">Auto detect</option>
             <option value="xiaomi">Xiaomi MiWiFi</option>
+            <option value="asus">ASUS (ASUSWRT)</option>
+            <option value="keenetic">Keenetic (KeeneticOS)</option>
             <option value="openwrt">OpenWrt (ubus)</option>
             <option value="icmp">ICMP</option><option value="snmp">SNMP</option>
             <option value="ssh">SSH</option><option value="http">HTTP API</option>
@@ -36,6 +38,12 @@ async function renderRouters() {
           <label id="router-secret">Router password<input type="password" name="secret" autocomplete="new-password">
             <span class="muted" id="router-password-hint"></span>
           </label>
+          <div id="router-web" class="form" hidden>
+            <label>Web transport<select name="web_scheme">
+              <option value="http">HTTP (LAN)</option><option value="https">HTTPS</option>
+            </select></label>
+            <label>Web port <span class="muted">(optional)</span><input name="web_port" type="number" min="1" max="65535" placeholder="Default for selected transport"></label>
+          </div>
           <div id="router-openwrt" class="form" hidden>
             <label>OpenWrt transport<select name="openwrt_scheme">
               <option value="https">HTTPS</option><option value="http">HTTP (LAN)</option>
@@ -98,8 +106,9 @@ async function renderRouters() {
   function toggleFields() {
     const protocol = fields.protocol.value;
     const showOpenWrt = protocol === 'openwrt';
-    const showUsername = ['ssh', 'http', 'openwrt'].includes(protocol);
-    const showPassword = ['auto', 'xiaomi', 'ssh', 'http', 'openwrt'].includes(protocol);
+    const showWeb = ['asus', 'keenetic'].includes(protocol);
+    const showUsername = showWeb || ['ssh', 'http', 'openwrt'].includes(protocol);
+    const showPassword = showWeb || ['auto', 'xiaomi', 'ssh', 'http', 'openwrt'].includes(protocol);
     const showSnmp = protocol === 'snmp';
     const v3 = showSnmp && fields.snmp_version.value === 'v3';
     const privacy = v3 && fields.snmp_use_privacy.value === 'true';
@@ -107,7 +116,8 @@ async function renderRouters() {
     document.querySelector('#router-user-optional').hidden = showOpenWrt;
     document.querySelector('#router-secret').hidden = fields.secret.disabled = !showPassword;
     fields.username.required = showOpenWrt;
-    fields.secret.required = showOpenWrt && !routerId;
+    fields.secret.required = (showOpenWrt || showWeb) && !routerId;
+    document.querySelector('#router-web').hidden = fields.web_scheme.disabled = fields.web_port.disabled = !showWeb;
     document.querySelector('#router-openwrt').hidden = fields.openwrt_scheme.disabled
       = fields.openwrt_wan.disabled = fields.openwrt_lan.disabled = !showOpenWrt;
     document.querySelector('#router-snmp').hidden = fields.snmp_version.disabled = fields.snmp_wan.disabled = fields.snmp_lan.disabled = !showSnmp;
@@ -117,7 +127,7 @@ async function renderRouters() {
     document.querySelector('#snmp-privacy-label').hidden = fields.snmp_privacy_key.disabled = !privacy;
     document.querySelector('#router-password-hint').textContent = ['auto', 'xiaomi'].includes(protocol)
       ? 'For MiWiFi, enter the password you use in the router’s web page.'
-      : showOpenWrt ? 'Use a read-only rpcd account.' : '';
+      : showOpenWrt ? 'Use a read-only rpcd account.' : showWeb ? 'Use the router’s web credentials. The default login is admin.' : '';
     if (routerId && showPassword) fields.secret.placeholder = 'Leave blank to keep the saved password';
     else fields.secret.removeAttribute('placeholder');
   }
@@ -135,7 +145,10 @@ async function renderRouters() {
     }
     const options = item?.snmp_options || {};
     const openwrt = item?.openwrt_options || {};
+    const web = item?.web_options || {};
     fields.username.value = item?.username || '';
+    fields.web_scheme.value = web.web_scheme || 'http';
+    fields.web_port.value = web.web_port ?? '';
     fields.openwrt_scheme.value = openwrt.openwrt_scheme || 'https';
     fields.openwrt_wan.value = openwrt.openwrt_wan || 'wan';
     fields.openwrt_lan.value = openwrt.openwrt_lan || 'lan';
@@ -198,16 +211,21 @@ async function renderRouters() {
   fields.snmp_version.onchange = toggleFields;
   fields.snmp_use_privacy.onchange = toggleFields;
   cancel.onclick = () => edit();
+  function formData() {
+    const data = Object.fromEntries(new FormData(form));
+    if (data.web_port === '') data.web_port = null;
+    return data;
+  }
   const test = document.querySelector('#router-test');
   test.onclick = () => {
     if (!form.reportValidity()) return;
-    const data = Object.fromEntries(new FormData(form));
+    const data = formData();
     const path = routerId ? `/routers/${routerId}/test` : '/routers/test';
     return runTest(test, path, JSON.stringify(data), ['snmp', 'openwrt'].includes(data.protocol));
   };
   form.onsubmit = async (event) => {
     event.preventDefault();
-    const body = JSON.stringify(Object.fromEntries(new FormData(form)));
+    const body = JSON.stringify(formData());
     const path = routerId ? `/routers/${routerId}/connection` : '/routers';
     try {
       await api(path, { method: routerId ? 'PATCH' : 'POST', body });

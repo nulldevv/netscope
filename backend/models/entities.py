@@ -23,6 +23,7 @@ class Router(Base):
     capabilities: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     snmp_options: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     openwrt_options: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    web_options: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     credentials: Mapped["RouterCredentials | None"] = relationship(back_populates="router", cascade="all, delete-orphan")

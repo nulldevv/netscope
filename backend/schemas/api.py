@@ -20,6 +20,8 @@ class MonitoringProtocolSettings(SnmpSettings):
     openwrt_scheme: Literal["http", "https"] | None = None
     openwrt_wan: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_.:@-]+$")
     openwrt_lan: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_.:@-]+$")
+    web_scheme: Literal["http", "https"] | None = None
+    web_port: int | None = Field(default=None, ge=1, le=65535)
 
 
 class RouterCreate(MonitoringProtocolSettings):
@@ -44,6 +46,7 @@ class RouterRead(BaseModel):
     capabilities: dict[str, Any]
     snmp_options: dict[str, Any] | None
     openwrt_options: dict[str, Any] | None
+    web_options: dict[str, Any] | None
     username: str | None
     last_seen: datetime | None
 

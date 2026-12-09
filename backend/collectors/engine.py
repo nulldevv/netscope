@@ -12,6 +12,7 @@ from ..services.incidents import IncidentTracker
 from .internet import internet_reachable
 from .miwifi import MiWiFiCollector
 from .openwrt import collect_openwrt
+from .router_web import RouterWebCollector
 from .snmp import collect_snmp
 
 
@@ -23,6 +24,7 @@ class MonitoringEngine:
         self.broadcast = broadcast
         self.adapters = AdapterManager()
         self.miwifi = MiWiFiCollector()
+        self.router_web = RouterWebCollector(self.adapters)
         self.incidents = IncidentTracker()
         self.task: asyncio.Task | None = None
         self.running = False
@@ -41,6 +43,8 @@ class MonitoringEngine:
                 pass
         for router_id in list(self.miwifi.sessions):
             await self.miwifi.discard(router_id)
+        for router_id in list(self.router_web.sessions):
+            await self.router_web.discard(router_id)
 
     async def run(self):
         interval = max(get_settings().collection_interval_seconds, 5)
@@ -58,6 +62,8 @@ class MonitoringEngine:
             self.incidents.forget_removed(ids)
             for router_id in self.miwifi.sessions.keys() - ids:
                 await self.miwifi.discard(router_id)
+            for router_id in self.router_web.sessions.keys() - ids:
+                await self.router_web.discard(router_id)
             for item in routers:
                 adapter = self.adapters.create("icmp", item.host)
                 result = await adapter.health_check()
@@ -66,6 +72,8 @@ class MonitoringEngine:
                     telemetry = await collect_snmp(db, item)
                 if not telemetry:
                     telemetry = await collect_openwrt(db, item)
+                if not telemetry or item.id in self.router_web.sessions:
+                    telemetry = await self.router_web.collect(db, item) or telemetry
                 now = datetime.now(timezone.utc)
                 probe = result.data or {}
                 loss = probe.get("packet_loss")
@@ -78,7 +86,7 @@ class MonitoringEngine:
                 icmp = True if result.supported else False if loss == 100 and telemetry else None
                 self.incidents.observe(db, "icmp", icmp, now, item)
                 wan = (item.capabilities.get("miwifi_wan_status") or item.capabilities.get("snmp_wan_status")
-                       or item.capabilities.get("openwrt_wan_status")) if telemetry else None
+                       or item.capabilities.get("openwrt_wan_status") or item.capabilities.get("web_wan_status")) if telemetry else None
                 wan_health = {"Connected": True, "Disconnected": False, "Connection failed": False,
                               "Link up": True, "Link down": False}.get(wan)
                 self.incidents.observe(db, "wan", wan_health, now, item)

@@ -1,13 +1,12 @@
 import asyncio
 from datetime import datetime, timezone
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..adapters.openwrt import OpenWrtAdapter
-from ..models.entities import NetworkInterface, Router
+from ..models.entities import Router
 from ..services.router_credentials import read_credentials
-from .interface_samples import store_interface_sample
+from .interface_samples import store_interface_snapshot
 
 
 def _link(row: dict | None) -> str | None:
@@ -49,7 +48,8 @@ async def collect_openwrt(db: Session, router: Router) -> bool:
     uptime = (system.data or {}).get("uptime")
     uptime = uptime if type(uptime) is int and 0 <= uptime < 2**63 else None
     if interfaces.supported:
-        _store_interfaces(db, router, rows, wan, lan)
+        samples = [{**row, "role": "WAN" if row is wan else "LAN" if row is lan else None} for row in rows]
+        store_interface_snapshot(db, router, samples, datetime.now(timezone.utc), source="openwrt", label="OpenWrt")
     board = connected.data
     if not router.model and isinstance(board.get("model"), str) and board["model"]:
         router.model = board["model"][:120]
@@ -63,20 +63,3 @@ async def collect_openwrt(db: Session, router: Router) -> bool:
         "openwrt_wan_status": _link(wan), "openwrt_lan_status": _link(lan),
     }
     return True
-
-
-def _store_interfaces(db: Session, router: Router, rows: list[dict], wan: dict | None, lan: dict | None) -> None:
-    previous = {row.name: row for row in db.scalars(select(NetworkInterface).where(
-        NetworkInterface.router_id == router.id,
-    )) if (row.interface_sample or {}).get("source") == "openwrt"}
-    now = datetime.now(timezone.utc)
-    for sample in rows:
-        row = previous.pop(sample["name"], None)
-        if row is None:
-            row = NetworkInterface(router_id=router.id, name=sample["name"])
-            db.add(row)
-        series = "WAN" if sample is wan else "LAN" if sample is lan else f"OpenWrt:{sample['name']}"
-        store_interface_sample(db, row, sample, sample["uptime"], now, series, source="openwrt")
-    for missing in previous.values():
-        missing.status = "unknown"
-        missing.interface_sample = {**missing.interface_sample, "identity": None}
