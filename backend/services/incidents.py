@@ -6,7 +6,8 @@ from sqlalchemy.orm import Session
 from ..models.entities import ConnectivityIncident, NetworkEvent, Router
 
 
-NOTIFICATION_TYPES = ("outage_started", "outage_recovered", "device_joined")
+DEVICE_NOTIFICATIONS = ("device_joined", "device_connected", "device_disconnected")
+NOTIFICATION_TYPES = ("outage_started", "outage_recovered", *DEVICE_NOTIFICATIONS)
 SCOPES = {
     "router": ("Роутер недоступен", "Связь с роутером восстановлена", "CRITICAL"),
     "wan": ("WAN отключён", "WAN подключён", "CRITICAL"),

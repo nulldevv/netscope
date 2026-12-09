@@ -11,7 +11,7 @@ from sqlalchemy import or_, select, update
 from ..database import SessionLocal
 from ..models.entities import NetworkEvent, TelegramSettings
 from ..security.crypto import decrypt_secret
-from .incidents import NOTIFICATION_TYPES
+from .incidents import DEVICE_NOTIFICATIONS, NOTIFICATION_TYPES
 
 
 logger = logging.getLogger(__name__)
@@ -67,11 +67,12 @@ def bot_token(encrypted: str) -> str:
     return token
 
 
-async def send_message(client: httpx.AsyncClient, token: str, chat_id: str, message: str):
+async def send_message(client: httpx.AsyncClient, token: str, chat_id: str, message: str, keyboard=None):
     await bot_api(client, token, "sendMessage", {
         "chat_id": chat_id,
         "text": message,
         "link_preview_options": {"is_disabled": True},
+        **({"reply_markup": keyboard} if keyboard else {}),
     })
 
 
@@ -95,10 +96,14 @@ def claim_message(session_factory) -> PendingMessage | None:
         settings = db.scalar(select(TelegramSettings).where(*eligible))
         if settings is None:
             return None
-        event = db.scalar(select(NetworkEvent).where(
+        filters = [
             NetworkEvent.id > settings.last_event_id,
             NetworkEvent.event_type.in_(NOTIFICATION_TYPES),
-        ).order_by(NetworkEvent.id).limit(1))
+        ]
+        device_event = NetworkEvent.event_type.in_(DEVICE_NOTIFICATIONS)
+        filters.append(~device_event if settings.device_alerts_after < 0 else
+                       or_(~device_event, NetworkEvent.id > settings.device_alerts_after))
+        event = db.scalar(select(NetworkEvent).where(*filters).order_by(NetworkEvent.id).limit(1))
         if event is None:
             return None
         stamp = event.created_at
@@ -134,7 +139,7 @@ async def dispatch_next(client: httpx.AsyncClient, session_factory=SessionLocal)
     return True
 
 
-async def telegram_worker():
+async def delivery_loop():
     async with bot_client() as client:
         while True:
             try:
@@ -142,3 +147,11 @@ async def telegram_worker():
             except Exception as error:
                 logger.error("Telegram delivery cycle failed (%s)", type(error).__name__)
             await asyncio.sleep(POLL_SECONDS)
+
+
+async def telegram_worker():
+    from .telegram_bot import command_loop
+
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(delivery_loop())
+        tasks.create_task(command_loop())

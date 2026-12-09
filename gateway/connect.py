@@ -15,6 +15,7 @@ from .run import read_profile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ROUTERS = {
     "miwifi": "VPN → Добавить сервис → L2TP",
     "tp-link": "ER605 / SafeStream: VPN → L2TP → L2TP Client. IPSec Encryption: Unencrypted.",
@@ -30,7 +31,8 @@ def encoded_ps(code):
 
 def powershell(code):
     return subprocess.run(("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded_ps(code)),
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout.decode("ascii").strip()
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
+                          creationflags=NO_WINDOW).stdout.decode("ascii").strip()
 
 
 def gateway_mac(address):
@@ -79,21 +81,24 @@ def wsl_command(distro, *command):
 
 def wsl_output(distro, *command):
     return subprocess.run(wsl_command(distro, *command), check=True, timeout=25,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.decode("utf-8").strip()
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          creationflags=NO_WINDOW).stdout.decode("utf-8").strip()
 
 
 def status(distro, profile):
     return json.loads(wsl_output(distro, "python3", "gateway/run.py", "--status", profile))
 
 
-def start_gateway(distro, profile, listen_ip, router_ip, restart=False):
+def start_gateway(distro, profile, listen_ip, router_ip, restart=False, prepared=False):
     if wsl_output(distro, "wslinfo", "--networking-mode") != "mirrored":
         raise ValueError("В WSL нужен режим mirrored. Инструкция есть в разделе VPN-шлюза README.")
     addresses = json.loads(wsl_output(distro, "ip", "-j", "-4", "address", "show"))
     if not any(ip.get("local") == listen_ip for link in addresses for ip in link.get("addr_info", [])):
         raise ValueError("IP компьютера из профиля не найден в WSL. Проверьте адрес LAN.")
-    subprocess.run(wsl_command(distro, "python3", "gateway/prepare.py"), check=True, timeout=600)
-    ensure_firewall(listen_ip, router_ip)
+    if not prepared:
+        subprocess.run(wsl_command(distro, "python3", "gateway/prepare.py"), check=True, timeout=600,
+                       creationflags=NO_WINDOW)
+        ensure_firewall(listen_ip, router_ip)
     if restart:
         wsl_output(distro, "python3", "gateway/run.py", "--stop", profile)
     if status(distro, profile)["running"]:
@@ -106,7 +111,7 @@ def start_gateway(distro, profile, listen_ip, router_ip, restart=False):
     with log_path.open("ab") as log:
         process = subprocess.Popen(wsl_command(distro, "python3", "gateway/run.py", profile),
                                    stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                   creationflags=subprocess.CREATE_NO_WINDOW)
+                                   creationflags=NO_WINDOW)
     for _ in range(30):
         if process.poll() is not None:
             break

@@ -74,6 +74,7 @@ def store_devices(
     ))}
     count_key = "miwifi_clients" if source == "xiaomi" else "web_clients"
     has_baseline = bool(existing) or router.capabilities.get(count_key) is not None
+    previously_online = {mac: row.online for mac, row in existing.items()}
     seen: dict[str, NetworkDevice] = {}
     for entry in devices:
         if not isinstance(entry, dict):
@@ -90,9 +91,6 @@ def store_devices(
             if isinstance(name, str):
                 row.name = name[:120]
             db.add(row)
-            if has_baseline and online in ("1", "True"):
-                db.add(NetworkEvent(router_id=router.id, event_type="device_joined", severity="INFO",
-                                    message=f"{router.name} — новое устройство: {row.name or mac}", created_at=now))
         seen[mac] = row
         row.online = online in ("1", "True")
         address = _device_ip(entry.get("ip"))
@@ -100,9 +98,23 @@ def store_devices(
             row.ip_address = address
         if row.online:
             row.last_seen = now
-    if complete and (seen or not devices):
+    if complete and len(seen) == len(devices):
         for mac in existing.keys() - seen.keys():
             existing[mac].online = False
+    if has_baseline:
+        for mac, row in existing.items():
+            previous = previously_online.get(mac)
+            if row.online and previous is None:
+                kind, action = "device_joined", "Подключилось новое устройство"
+            elif row.online and previous is False:
+                kind, action = "device_connected", "Устройство подключилось"
+            elif not row.online and previous is True:
+                kind, action = "device_disconnected", "Устройство отключилось"
+            else:
+                continue
+            address = f" ({row.ip_address})" if row.ip_address else ""
+            db.add(NetworkEvent(router_id=router.id, event_type=kind, severity="INFO",
+                                message=f"{router.name} — {action}: {row.name or mac}{address}", created_at=now))
     return (sum(row.online for row in seen.values()) if seen or not devices else None), existing
 
 
@@ -206,7 +218,7 @@ class MiWiFiCollector:
         count = None
         known_devices = {}
         if devices.supported:
-            count, known_devices = store_devices(db, router, devices.data, now)
+            count, known_devices = store_devices(db, router, devices.data, now, complete=True)
         per_device = metrics.get("dev")
         # On R4ACv2 the device-list rates use the same bytes/s as misystem/status.
         fallback = devices.data if devices.supported and connected.data.get("model") == "R4ACv2" else []

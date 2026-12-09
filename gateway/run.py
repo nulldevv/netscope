@@ -4,6 +4,7 @@
 import argparse
 import errno
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -226,6 +227,36 @@ def gateway_status(profile):
     return {"running": running, "connected": connected}
 
 
+def check_config(profile):
+    listen_ip, _, password, outbound = read_profile(profile)
+    with tempfile.TemporaryDirectory(prefix="netscope-vpn-check-") as temporary:
+        _, _, config = write_configs(Path(temporary), listen_ip, password, outbound)
+        probe_config = json.loads(config.read_text())
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        probe_config["inbounds"] = [{"type": "mixed", "listen": "127.0.0.1", "listen_port": port}]
+        config.write_text(json.dumps(probe_config))
+        with ExitStack() as stack:
+            process = start_process(stack, "sing-box", "run", "-c", str(config))
+            for _ in range(30):
+                if process.poll() is not None:
+                    raise ValueError("The VPN profile could not start.")
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                raise ValueError("The VPN probe did not start.")
+            connection = http.client.HTTPSConnection("127.0.0.1", port, timeout=8)
+            stack.callback(connection.close)
+            connection.set_tunnel("www.cloudflare.com", 443)
+            connection.request("GET", "/cdn-cgi/trace")
+            if connection.getresponse().status != 200:
+                raise ValueError("The VPN region did not pass the HTTPS check.")
+
+
 def run_gateway(profile):
     import fcntl
 
@@ -303,6 +334,7 @@ def main():
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--status", action="store_true", help="print readiness and PPP status for this profile")
     actions.add_argument("--stop", action="store_true", help="stop the gateway started with this profile path")
+    actions.add_argument("--check", action="store_true", help="validate the profile without stopping the gateway")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.exit(1, "Launch the gateway as root via sudo or WSL.\n")
@@ -312,6 +344,8 @@ def main():
             print(json.dumps(gateway_status(args.profile)))
         elif args.stop:
             stop_gateway(args.profile)
+        elif args.check:
+            check_config(args.profile)
         else:
             run_gateway(args.profile)
     except json.JSONDecodeError:

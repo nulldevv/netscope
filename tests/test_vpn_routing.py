@@ -1,10 +1,12 @@
 import asyncio
 import json
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
 from backend.adapters import ping
+from gateway import regions
 from gateway.routing import routing_domains
 from gateway.run import write_configs
 
@@ -56,3 +58,32 @@ def test_windows_icmp_runs_without_a_console_window(monkeypatch):
     monkeypatch.setattr(subprocess, "run", run)
     result = asyncio.run(ping.IcmpAdapter("127.0.0.1").health_check())
     assert result.supported and result.data["latency_ms"] == 1
+
+
+def test_region_switch_restores_original_profile_on_reconnect_failure(monkeypatch, tmp_path):
+    outbound = {**VLESS, "server": "old.example", "server_port": 443,
+                "uuid": "5783a3e7-e373-51cd-8642-c83782b807c5", "tls": {"enabled": True}}
+    next_outbound = {**outbound, "server": "next.example"}
+    profile = tmp_path / "netscope-vpn.json"
+    saved = {"version": 1, "listen_ip": "192.168.31.56", "router_ip": "192.168.31.1",
+             "password": "0123456789abcdef01234567", "vless": outbound, "routing": {"mode": "split"}}
+    profile.write_text(json.dumps(saved))
+    monkeypatch.setattr(regions, "ROOT", tmp_path)
+    monkeypatch.setattr(regions, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(regions, "load_regions",
+                        lambda: (profile, "miwifi", "Ubuntu", {"fi": {"label": "Finland", "vless": next_outbound}}))
+    monkeypatch.setattr(regions, "status", lambda *_: {"connected": True})
+    monkeypatch.setattr(regions, "wsl_output", lambda *_: "")
+    attempts = []
+
+    def reconnect(*_):
+        active = json.loads(profile.read_text())
+        attempts.append(active)
+        if active["vless"] == next_outbound:
+            raise ValueError("Fixture router did not reconnect")
+
+    monkeypatch.setattr(regions, "reconnect", reconnect)
+    with pytest.raises(ValueError, match="Прежний регион восстановлен"):
+        regions.switch_region("fi")
+    assert attempts == [{**saved, "vless": next_outbound}, saved]
+    assert json.loads(profile.read_text()) == saved

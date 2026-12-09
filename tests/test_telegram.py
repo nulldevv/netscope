@@ -9,8 +9,10 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.api import telegram as api
 from backend.database import Base
-from backend.models.entities import NetworkEvent, TelegramSettings
+from backend.collectors.miwifi import store_devices
+from backend.models.entities import NetworkEvent, Router, TelegramSettings
 from backend.services.telegram import CONFIG_ID, claim_message, dispatch_next
+from backend.services import telegram_bot
 
 
 TOKEN = "123456789:abcdefghijklmnopqrstuvwx"
@@ -93,3 +95,71 @@ def test_telegram_pairs_only_the_private_chat_with_the_requested_code(monkeypatc
 
     monkeypatch.setattr(api, "bot_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(respond)))
     assert asyncio.run(api.lookup_chat(api.ChatLookup(token=SecretStr(TOKEN), code=code))) == {"chat_id": "42"}
+
+
+def test_device_reconnect_and_disconnect_are_emitted_only_on_transitions():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    now = datetime.now(timezone.utc)
+    device = {"name": "Test phone", "mac": "12:34:56:78:90:ab", "online": 1}
+    with sessions() as db:
+        router = Router(name="Test router", host="192.168.31.1")
+        db.add(router)
+        db.flush()
+        for index, sample in enumerate(([device], [{"invalid": True}], [], [], [device], [device],
+                                        [{**device, "online": 0}], [{**device, "online": 0}])):
+            store_devices(db, router, sample, now + timedelta(seconds=index), complete=True)
+            db.commit()
+        assert [row.event_type for row in db.query(NetworkEvent).order_by(NetworkEvent.id)] == [
+            "device_disconnected", "device_connected", "device_disconnected",
+        ]
+    engine.dispose()
+
+
+def test_bot_guards_private_commands_and_mutes_only_device_alerts(monkeypatch):
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions() as db:
+        api.save_telegram(api.TelegramConfiguration(token=SecretStr(TOKEN), chat_id="42"), db)
+        db.add(Router(name="Test router", host="192.168.31.1", status="online"))
+        db.add_all([event("Device connected", "device_connected"), event("Router outage")])
+        db.commit()
+    sent = []
+    selected = []
+    monkeypatch.setattr(telegram_bot, "list_regions", lambda: [("fi", "Finland", False)])
+    monkeypatch.setattr(telegram_bot, "switch_region", lambda code: selected.append(code) or "Region switched")
+
+    def message(number, chat, text, kind="private", sender=None):
+        return {"update_id": number, "message": {
+            "from": {"id": chat if sender is None else sender}, "chat": {"id": chat, "type": kind},
+            "date": int(datetime.now(timezone.utc).timestamp()), "text": text,
+        }}
+
+    def respond(request):
+        body = json.loads(request.content)
+        if request.url.path.endswith("/getUpdates"):
+            updates = [message(10, 99, "/vpn fi"), message(11, 42, "/vpn fi", "group"),
+                       message(12, 42, "/vpn fi", sender=99), message(13, 42, "/start"),
+                       message(14, 42, "/stats"), message(15, 42, "/vpn"), message(16, 42, "/vpn fi"),
+                       message(17, 42, "/mute")]
+            result = [item for item in updates if item["update_id"] >= body.get("offset", 0)]
+        else:
+            assert body["chat_id"] == "42"
+            sent.append(body)
+            result = {}
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            await telegram_bot.poll_commands(client, sessions)
+            await telegram_bot.poll_commands(client, sessions)
+
+    asyncio.run(run())
+    assert selected == ["fi"]
+    assert len(sent) == 6
+    assert any("Test router" in item["text"] for item in sent)
+    assert any("/vpn fi" in item["text"] for item in sent)
+    assert "Router outage" in claim_message(sessions).text
+    engine.dispose()

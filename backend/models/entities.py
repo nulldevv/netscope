@@ -134,6 +134,9 @@ class TelegramSettings(Base):
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     lease: Mapped[str | None] = mapped_column(String(32))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_update_id: Mapped[int | None] = mapped_column(BigInteger)
+    last_update_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    device_alerts_after: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class ConnectivityIncident(Base):

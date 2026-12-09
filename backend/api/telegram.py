@@ -11,6 +11,7 @@ from ..models.entities import NetworkEvent, TelegramSettings
 from ..security.auth import require_token
 from ..security.crypto import encrypt_secret
 from ..services.telegram import CONFIG_ID, TelegramError, bot_api, bot_client, bot_token, send_message
+from ..services.telegram_bot import UPDATES_LOCK, pairing_chats
 
 
 router = APIRouter(prefix="/api/telegram", dependencies=[Depends(require_token)])
@@ -70,6 +71,8 @@ def save_telegram(payload: TelegramConfiguration, db: Session = Depends(get_db))
         settings.chat_id = payload.chat_id
         settings.last_event_id = db.scalar(select(func.coalesce(func.max(NetworkEvent.id), 0)))
         settings.last_sent_at = settings.lease = settings.lease_until = None
+        settings.last_update_id = settings.last_update_at = None
+        settings.device_alerts_after = 0
     settings.last_error = settings.next_attempt_at = None
     db.commit()
     return status_payload(settings)
@@ -86,14 +89,18 @@ def disable_telegram(db: Session = Depends(get_db)):
 
 @router.post("/chat")
 async def lookup_chat(payload: ChatLookup):
+    token = checked_token(payload.token)
+    chats = pairing_chats(token, payload.code)
+    if len(chats) == 1:
+        return {"chat_id": chats.pop()}
     try:
-        async with bot_client() as client:
-            updates = await bot_api(client, checked_token(payload.token), "getUpdates", {
+        async with UPDATES_LOCK, bot_client() as client:
+            updates = await bot_api(client, token, "getUpdates", {
                 "limit": 100, "timeout": 0, "allowed_updates": ["message"],
             })
     except TelegramError as error:
         raise HTTPException(502, str(error)) from None
-    chats = set()
+    chats.update(pairing_chats(token, payload.code))
     for item in updates if isinstance(updates, list) else []:
         message = item.get("message") if isinstance(item, dict) else None
         if not isinstance(message, dict) or message.get("text") != f"/start {payload.code}":
