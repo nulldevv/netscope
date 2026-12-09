@@ -31,7 +31,21 @@
   </section>
   <section class="card" aria-labelledby="vpn-steps">
     <div class="section-heading"><h2 id="vpn-steps">Подключение роутера</h2></div>
-    <p class="muted">Запустите шлюз в Linux или Ubuntu под WSL 2. Инструкция в README проекта в разделе «VPN-шлюз для стокового роутера».</p>
+    <div class="form">
+      <label>Прошивка роутера
+        <select id="vpn-router-kind">
+          <option value="miwifi">Xiaomi MiWiFi</option>
+          <option value="tp-link">TP-Link ER605 / SafeStream</option>
+          <option value="d-link">D-Link DSR</option>
+          <option value="openwrt">OpenWrt</option>
+          <option value="generic">Другой роутер с L2TP</option>
+        </select>
+      </label>
+    </div>
+    <p id="vpn-setup-note" class="muted">Скрипт запустит шлюз и подключит MiWiFi по сохранённому в NetScope паролю админки.</p>
+    <p>Сохраните профиль в папке NetScope и запустите там команду в PowerShell.</p>
+    <pre><code id="vpn-setup-command">python -m gateway.connect --router miwifi</code></pre>
+    <p class="muted">Требуется Ubuntu под WSL 2 в режиме mirrored. Полная инструкция есть в README.</p>
     <p id="vpn-ready" role="status" hidden>Конфигурация сформирована. После запуска шлюза введите эти данные в разделе VPN вашего роутера.</p>
     <dl id="vpn-fields" hidden>
       <dt>Имя</dt><dd>NetScope</dd>

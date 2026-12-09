@@ -3,7 +3,7 @@
 
 import argparse
 import errno
-import fcntl
+import hashlib
 import ipaddress
 import json
 import os
@@ -26,6 +26,7 @@ PPP_PEER = "10.203.170.2"
 ROUTE_TABLE = "64201"
 RULE_PRIORITY = "10170"
 FIREWALL = "netscope_vpn"
+STATE = Path("/run/netscope-vpn.json")
 LAN_NETWORKS = tuple(ipaddress.IPv4Network(network) for network in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
 ))
@@ -169,7 +170,29 @@ def check_prerequisites(listen_ip, router_ip):
     return route["dev"]
 
 
+def gateway_status(profile):
+    try:
+        status = json.loads(STATE.read_text())
+        pid = int(status["pid"])
+        running = status["fingerprint"] == hashlib.sha256(profile.read_bytes()).hexdigest() and (
+            b"gateway/run.py" in Path(f"/proc/{pid}/cmdline").read_bytes()
+        ) and Path(f"/sys/class/net/{TUN}").exists()
+    except (FileNotFoundError, ValueError, KeyError):
+        running = False
+    connected = False
+    if running and Path(f"/sys/class/net/{PPP}").exists():
+        result = subprocess.run(("ip", "-j", "-4", "address", "show", "dev", PPP),
+                                capture_output=True, text=True)
+        if result.returncode == 0:
+            connected = any(address.get("peer", address.get("address")) == PPP_PEER
+                            for link in json.loads(result.stdout) for address in link.get("addr_info", []))
+    return {"running": running, "connected": connected}
+
+
 def run_gateway(profile):
+    import fcntl
+
+    fingerprint = hashlib.sha256(profile.read_bytes()).hexdigest()
     listen_ip, router_ip, password, outbound = read_profile(profile)
     stopped = threading.Event()
     for signum in (signal.SIGINT, signal.SIGTERM):
@@ -221,6 +244,10 @@ def run_gateway(profile):
             return
         if l2tp.poll() is not None:
             raise ValueError("xl2tpd stopped during startup.")
+        state = directory / "state.json"
+        state.write_text(json.dumps({"pid": os.getpid(), "fingerprint": fingerprint}))
+        state.replace(STATE)
+        stack.callback(STATE.unlink, missing_ok=True)
         print(f"L2TP listening on {listen_ip}:1701 for {router_ip}. Waiting for the router. Ctrl+C to stop.", flush=True)
         while not stopped.wait(0.5):
             if l2tp.poll() is not None or sing_box.poll() is not None:
@@ -230,12 +257,16 @@ def run_gateway(profile):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", type=Path, help="the netscope-vpn.json profile from the web panel")
+    parser.add_argument("--status", action="store_true", help="print readiness and PPP status for this profile")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.exit(1, "Launch the gateway as root via sudo or WSL.\n")
     os.umask(0o077)
     try:
-        run_gateway(args.profile)
+        if args.status:
+            print(json.dumps(gateway_status(args.profile)))
+        else:
+            run_gateway(args.profile)
     except json.JSONDecodeError:
         parser.exit(1, "Gateway error: the profile is not valid JSON.\n")
     except OSError as error:

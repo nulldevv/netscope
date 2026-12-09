@@ -101,6 +101,19 @@ function downloadVpnProfile(profile) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const routerNotes = {
+  miwifi: 'Скрипт запустит шлюз и подключит MiWiFi по сохранённому в NetScope паролю админки.',
+  'tp-link': 'Скрипт запустит шлюз. На совместимом ER605 или SafeStream добавьте L2TP Client в меню VPN и выберите Unencrypted.',
+  'd-link': 'Скрипт запустит шлюз. На DSR настройте VPN → L2TP VPN → Client и подключите его в Active VPNs.',
+  openwrt: 'Скрипт запустит шлюз. Добавьте --device и IPv4 устройства, чтобы получить скрипт настройки OpenWrt.',
+  generic: 'Скрипт запустит шлюз. Введите параметры в штатный клиент L2TP своего роутера.',
+};
+document.querySelector('#vpn-router-kind').addEventListener('change', event => {
+  const kind = event.target.value;
+  document.querySelector('#vpn-setup-note').textContent = routerNotes[kind];
+  document.querySelector('#vpn-setup-command').textContent = `python -m gateway.connect --router ${kind}`;
+});
+
 document.querySelector('#vpn-form').addEventListener('submit', event => {
   event.preventDefault();
   const error = document.querySelector('#vpn-error');
