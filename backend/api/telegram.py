@@ -11,7 +11,7 @@ from ..models.entities import NetworkEvent, TelegramSettings
 from ..security.auth import require_token
 from ..security.crypto import encrypt_secret
 from ..services.telegram import CONFIG_ID, TelegramError, bot_api, bot_client, bot_token, send_message
-from ..services.telegram_bot import UPDATES_LOCK, pairing_chats
+from ..services.telegram_bot import UPDATE_TYPES, UPDATES_LOCK, pairing_chats
 
 
 router = APIRouter(prefix="/api/telegram", dependencies=[Depends(require_token)])
@@ -96,7 +96,7 @@ async def lookup_chat(payload: ChatLookup):
     try:
         async with UPDATES_LOCK, bot_client() as client:
             updates = await bot_api(client, token, "getUpdates", {
-                "limit": 100, "timeout": 0, "allowed_updates": ["message"],
+                "limit": 100, "timeout": 0, "allowed_updates": UPDATE_TYPES,
             })
     except TelegramError as error:
         raise HTTPException(502, str(error)) from None

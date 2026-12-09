@@ -20,16 +20,17 @@ POLL_SECONDS = 5
 
 
 class TelegramError(Exception):
-    def __init__(self, message: str, retry_after: int = 60):
+    def __init__(self, message: str, retry_after: int = 60, code: int | None = None):
         super().__init__(message)
         self.retry_after = retry_after
+        self.code = code
 
 
 async def bot_api(client: httpx.AsyncClient, token: str, method: str, params: dict):
     try:
         response = await client.post(f"https://api.telegram.org/bot{token}/{method}", json=params)
     except httpx.HTTPError:
-        raise TelegramError("Telegram недоступен. Проверьте подключение к интернету.") from None
+        raise TelegramError("Telegram недоступен. Проверьте подключение к интернету.", 5) from None
 
     try:
         reply = response.json()
@@ -43,14 +44,16 @@ async def bot_api(client: httpx.AsyncClient, token: str, method: str, params: di
     if code == 429:
         parameters = reply.get("parameters")
         delay = parameters.get("retry_after") if isinstance(parameters, dict) else None
-        raise TelegramError("Telegram ограничил частоту запросов.", min(86400, max(1, delay)) if type(delay) is int else 60)
+        raise TelegramError("Telegram ограничил частоту запросов.", min(86400, max(1, delay)) if type(delay) is int else 60, code)
     if code in (401, 404):
-        raise TelegramError("Проверьте токен бота Telegram.", 300)
+        raise TelegramError("Проверьте токен бота Telegram.", 300, code)
+    if method == "editMessageText" and code == 400 and "message is not modified" in str(reply.get("description", "")):
+        return None
     if code in (400, 403):
-        raise TelegramError("Бот не может отправить сообщение в этот чат. Проверьте Chat ID и запустите бота командой /start.", 300)
+        raise TelegramError("Telegram отклонил запрос для этого чата.", 300, code)
     if code == 409:
-        raise TelegramError("Чат нельзя найти автоматически, пока обновления бота получает другой сервис.", 300)
-    raise TelegramError("Telegram не подтвердил запрос. Повторим отправку позже.")
+        raise TelegramError("Обновления бота получает другой сервис или вебхук.", 15, code)
+    raise TelegramError("Telegram не подтвердил запрос. Повторим отправку позже.", 5, code)
 
 
 def bot_client() -> httpx.AsyncClient:
@@ -68,7 +71,7 @@ def bot_token(encrypted: str) -> str:
 
 
 async def send_message(client: httpx.AsyncClient, token: str, chat_id: str, message: str, keyboard=None):
-    await bot_api(client, token, "sendMessage", {
+    return await bot_api(client, token, "sendMessage", {
         "chat_id": chat_id,
         "text": message,
         "link_preview_options": {"is_disabled": True},

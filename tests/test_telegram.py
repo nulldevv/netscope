@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import httpx
+import pytest
 from pydantic import SecretStr
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -11,7 +12,7 @@ from backend.api import telegram as api
 from backend.database import Base
 from backend.collectors.miwifi import store_devices
 from backend.models.entities import NetworkEvent, Router, TelegramSettings
-from backend.services.telegram import CONFIG_ID, claim_message, dispatch_next
+from backend.services.telegram import CONFIG_ID, TelegramError, claim_message, dispatch_next
 from backend.services import telegram_bot
 
 
@@ -127,6 +128,7 @@ def test_bot_guards_private_commands_and_mutes_only_device_alerts(monkeypatch):
         db.add_all([event("Device connected", "device_connected"), event("Router outage")])
         db.commit()
     sent = []
+    answers = []
     selected = []
     monkeypatch.setattr(telegram_bot, "list_regions", lambda: [("fi", "Finland", False)])
     monkeypatch.setattr(telegram_bot, "switch_region", lambda code: selected.append(code) or "Region switched")
@@ -137,29 +139,91 @@ def test_bot_guards_private_commands_and_mutes_only_device_alerts(monkeypatch):
             "date": int(datetime.now(timezone.utc).timestamp()), "text": text,
         }}
 
+    def callback(number, sender, action):
+        return {"update_id": number, "callback_query": {
+            "id": str(number), "from": {"id": sender}, "data": action,
+            "message": {"chat": {"id": 42, "type": "private"}, "message_id": 123},
+        }}
+
     def respond(request):
         body = json.loads(request.content)
-        if request.url.path.endswith("/getUpdates"):
+        method = request.url.path.rsplit("/", 1)[-1]
+        if method == "getUpdates":
+            assert body["allowed_updates"] == ["message", "callback_query"]
             updates = [message(10, 99, "/vpn fi"), message(11, 42, "/vpn fi", "group"),
                        message(12, 42, "/vpn fi", sender=99), message(13, 42, "/start"),
-                       message(14, 42, "/stats"), message(15, 42, "/vpn"), message(16, 42, "/vpn fi"),
-                       message(17, 42, "/mute")]
+                       message(14, 42, "/stats"), callback(15, 42, "vpn"),
+                       callback(16, 99, "region:fi"), callback(17, 42, "region:fi"),
+                       callback(18, 42, "mute")]
             result = [item for item in updates if item["update_id"] >= body.get("offset", 0)]
-        else:
+        elif method in ("sendMessage", "editMessageText"):
             assert body["chat_id"] == "42"
             sent.append(body)
-            result = {}
+            result = {"message_id": 501}
+        elif method == "answerCallbackQuery":
+            answers.append(body["callback_query_id"])
+            result = True
+        elif method == "setMyCommands":
+            assert body["scope"] == {"type": "chat", "chat_id": 42}
+            assert any(command["command"] == "menu" for command in body["commands"])
+            result = True
+        else:
+            assert method == "deleteMessage" and body["message_id"] == 501
+            result = True
         return httpx.Response(200, json={"ok": True, "result": result})
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             await telegram_bot.poll_commands(client, sessions)
             await telegram_bot.poll_commands(client, sessions)
+            await telegram_bot.vpn_job
 
     asyncio.run(run())
     assert selected == ["fi"]
-    assert len(sent) == 6
+    assert answers == ["15", "17", "18"]
+    assert sent[0]["reply_markup"] == {"remove_keyboard": True}
+    assert any("inline_keyboard" in item.get("reply_markup", {}) for item in sent)
     assert any("Test router" in item["text"] for item in sent)
-    assert any("/vpn fi" in item["text"] for item in sent)
+    assert any({"text": "Finland", "callback_data": "region:fi"} in row
+               for item in sent for row in item.get("reply_markup", {}).get("inline_keyboard", []))
+    assert any(item["text"] == "Region switched" and item["message_id"] == 501 for item in sent)
     assert "Router outage" in claim_message(sessions).text
+    engine.dispose()
+
+
+def test_failed_reply_retries_the_update_before_confirmation():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions() as db:
+        api.save_telegram(api.TelegramConfiguration(token=SecretStr(TOKEN), chat_id="42"), db)
+    offsets = []
+    attempts = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        if request.url.path.endswith("/getUpdates"):
+            offsets.append(body.get("offset"))
+            result = [] if body.get("offset") else [{"update_id": 50, "message": {
+                "from": {"id": 42}, "chat": {"id": 42, "type": "private"}, "text": "/devices",
+                "date": int(datetime.now(timezone.utc).timestamp()),
+            }}]
+        else:
+            attempts.append(body)
+            if len(attempts) == 1:
+                return httpx.Response(502, json={"ok": False})
+            result = {"message_id": 111}
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            with pytest.raises(TelegramError):
+                await telegram_bot.poll_commands(client, sessions)
+            assert len(attempts) == 1
+            await telegram_bot.poll_commands(client, sessions)
+            await telegram_bot.poll_commands(client, sessions)
+
+    asyncio.run(run())
+    assert offsets == [None, None, 51]
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
     engine.dispose()
