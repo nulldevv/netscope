@@ -86,7 +86,7 @@ def status(distro, profile):
     return json.loads(wsl_output(distro, "python3", "gateway/run.py", "--status", profile))
 
 
-def start_gateway(distro, profile, listen_ip, router_ip):
+def start_gateway(distro, profile, listen_ip, router_ip, restart=False):
     if wsl_output(distro, "wslinfo", "--networking-mode") != "mirrored":
         raise ValueError("В WSL нужен режим mirrored. Инструкция есть в разделе VPN-шлюза README.")
     addresses = json.loads(wsl_output(distro, "ip", "-j", "-4", "address", "show"))
@@ -94,6 +94,8 @@ def start_gateway(distro, profile, listen_ip, router_ip):
         raise ValueError("IP компьютера из профиля не найден в WSL. Проверьте адрес LAN.")
     subprocess.run(wsl_command(distro, "python3", "gateway/prepare.py"), check=True, timeout=600)
     ensure_firewall(listen_ip, router_ip)
+    if restart:
+        wsl_output(distro, "python3", "gateway/run.py", "--stop", profile)
     if status(distro, profile)["running"]:
         return None
     if wsl_output(distro, "ss", "-Hlun", "sport = :1701"):
@@ -158,6 +160,7 @@ def main():
     parser.add_argument("--profile", help="путь до VPN-профиля относительно папки проекта")
     parser.add_argument("--router", choices=ROUTERS, default="miwifi")
     parser.add_argument("--distro", default="Ubuntu", help="дистрибутив WSL 2")
+    parser.add_argument("--restart", action="store_true", help="перезапустить шлюз после изменения текущего профиля")
     parser.add_argument("--device", action="append", default=[], help="MAC для MiWiFi или IPv4 для OpenWrt, можно повторять")
     args = parser.parse_args()
     if os.name != "nt":
@@ -174,7 +177,7 @@ def main():
                 raise ValueError("Не добавляйте адрес роутера или ПК-шлюза в список устройств OpenWrt.")
         else:
             targets = []
-        start_gateway(args.distro, relative, listen_ip, router_ip)
+        start_gateway(args.distro, relative, listen_ip, router_ip, restart=args.restart)
         if args.router == "miwifi":
             asyncio.run(connect_router(args.distro, relative, listen_ip, router_ip, password, args.device))
         elif targets:

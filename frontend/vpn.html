@@ -24,6 +24,15 @@
           <input id="vpn-router" type="text" placeholder="192.168.31.1" inputmode="decimal" required>
         </label>
       </div>
+      <label>Маршрутизация
+        <select id="vpn-routing-mode">
+          <option value="split">.ru и кириллические зоны напрямую, остальные через VPN</option>
+          <option value="full">Весь трафик через VPN</option>
+        </select>
+      </label>
+      <label id="vpn-direct-label">Дополнительные домены напрямую
+        <input id="vpn-direct-domains" type="text" placeholder="example.net, пример.com" spellcheck="false">
+      </label>
       <button class="primary" type="submit">Скачать конфигурацию</button>
       <p id="vpn-error" role="alert" hidden></p>
     </form>

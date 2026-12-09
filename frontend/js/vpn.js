@@ -101,6 +101,32 @@ function downloadVpnProfile(profile) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function directRoutingDomains(value) {
+  return [...new Set(value.split(/[\s,;]+/).filter(Boolean).map(suffix => {
+    const name = suffix.replace(/^\./, '').replace(/\.$/, '');
+    let hostname;
+    try {
+      if (!name || /[\/:?#@%*\\\[\]]/.test(name)) throw new Error();
+      hostname = new URL(`https://${name}`).hostname;
+    } catch {
+      throw new Error('Укажите доменные имена без ссылок, портов и звёздочек.');
+    }
+    if (hostname.length > 253 || /^[0-9.]+$/.test(hostname) ||
+        !hostname.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) {
+      throw new Error('Укажите корректные доменные имена, например example.net.');
+    }
+    return hostname;
+  }))];
+}
+
+const routingMode = document.querySelector('#vpn-routing-mode');
+const routingDomains = document.querySelector('#vpn-direct-domains');
+routingMode.addEventListener('change', () => {
+  const split = routingMode.value === 'split';
+  routingDomains.disabled = !split;
+  document.querySelector('#vpn-direct-label').hidden = !split;
+});
+
 const routerNotes = {
   miwifi: 'Скрипт запустит шлюз и подключит MiWiFi по сохранённому в NetScope паролю админки.',
   'tp-link': 'Скрипт запустит шлюз. На совместимом ER605 или SafeStream добавьте L2TP Client в меню VPN и выберите Unencrypted.',
@@ -125,8 +151,10 @@ document.querySelector('#vpn-form').addEventListener('submit', event => {
       throw new Error('Укажите два разных локальных IPv4-адреса.');
     }
     const vless = parseVlessLink(link.value);
+    const routing = { mode: routingMode.value };
+    if (routing.mode === 'split') routing.direct_domains = directRoutingDomains(routingDomains.value);
     const password = Array.from(crypto.getRandomValues(new Uint8Array(12)), value => value.toString(16).padStart(2, '0')).join('');
-    downloadVpnProfile({ version: 1, listen_ip: listenIp, router_ip: routerIp, password, vless });
+    downloadVpnProfile({ version: 1, listen_ip: listenIp, router_ip: routerIp, password, vless, routing });
     link.value = '';
     document.querySelector('#vpn-field-host').textContent = listenIp;
     document.querySelector('#vpn-field-password').textContent = password;

@@ -15,8 +15,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from contextlib import ExitStack
 from pathlib import Path
+
+if __package__:
+    from .routing import add_split_routing, routing_domains
+else:
+    from routing import add_split_routing, routing_domains
 
 
 PPP = "netscope-ppp"
@@ -56,10 +62,11 @@ def read_profile(path):
     tls = outbound.get("tls")
     if not isinstance(tls, dict) or tls.get("enabled") is not True or tls.get("insecure"):
         raise ValueError("Use a VLESS profile with TLS certificate validation or REALITY.")
+    routing_domains(profile.get("routing"))
     return str(listen_ip), str(router_ip), password, outbound
 
 
-def write_configs(directory, listen_ip, password, outbound):
+def write_configs(directory, listen_ip, password, outbound, direct_domains=(), direct_interface=None):
     ppp_dir = directory / "ppp"
     ppp_dir.mkdir(mode=0o700)
     (ppp_dir / "chap-secrets").write_text(f'netscope netscope {password} {PPP_PEER}\n')
@@ -100,7 +107,7 @@ length bit = yes
 pppoptfile = /etc/ppp/netscope-options
 """)
     sing_config = directory / "sing-box.json"
-    sing_config.write_text(json.dumps({
+    config = {
         "log": {"level": "warn"},
         "dns": {"servers": [{"type": "local", "tag": "system-dns"}]},
         "inbounds": [{
@@ -109,7 +116,10 @@ pppoptfile = /etc/ppp/netscope-options
         }],
         "outbounds": [outbound],
         "route": {"final": "vless", "default_domain_resolver": "system-dns"},
-    }))
+    }
+    if direct_domains:
+        add_split_routing(config, direct_domains, direct_interface)
+    sing_config.write_text(json.dumps(config))
     return ppp_dir, l2tp_config, sing_config
 
 
@@ -170,15 +180,42 @@ def check_prerequisites(listen_ip, router_ip):
     return route["dev"]
 
 
-def gateway_status(profile):
+def gateway_instance(profile):
     try:
         status = json.loads(STATE.read_text())
         pid = int(status["pid"])
-        running = status["fingerprint"] == hashlib.sha256(profile.read_bytes()).hexdigest() and (
-            b"gateway/run.py" in Path(f"/proc/{pid}/cmdline").read_bytes()
-        ) and Path(f"/sys/class/net/{TUN}").exists()
-    except (FileNotFoundError, ValueError, KeyError):
-        running = False
+        process = Path(f"/proc/{pid}")
+        cwd = process.joinpath("cwd").resolve(strict=True)
+        args = [os.fsdecode(arg) for arg in process.joinpath("cmdline").read_bytes().split(b"\0") if arg]
+        if (len(args) >= 3 and (cwd / args[-2]).resolve() == Path(__file__).resolve()
+                and (cwd / args[-1]).resolve() == profile.resolve()):
+            return status
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
+def stop_gateway(profile):
+    instance = gateway_instance(profile)
+    if instance is None:
+        return
+    try:
+        os.kill(instance["pid"], signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    for _ in range(60):
+        current = gateway_instance(profile)
+        if current is None or current["pid"] != instance["pid"]:
+            return
+        time.sleep(0.2)
+    raise ValueError("The previous NetScope gateway did not stop.")
+
+
+def gateway_status(profile):
+    instance = gateway_instance(profile)
+    running = instance is not None and instance["fingerprint"] == hashlib.sha256(profile.read_bytes()).hexdigest() and (
+        Path(f"/sys/class/net/{TUN}").exists()
+    )
     connected = False
     if running and Path(f"/sys/class/net/{PPP}").exists():
         result = subprocess.run(("ip", "-j", "-4", "address", "show", "dev", PPP),
@@ -194,6 +231,7 @@ def run_gateway(profile):
 
     fingerprint = hashlib.sha256(profile.read_bytes()).hexdigest()
     listen_ip, router_ip, password, outbound = read_profile(profile)
+    direct_domains = routing_domains(json.loads(profile.read_text(encoding="utf-8-sig")).get("routing"))
     stopped = threading.Event()
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: stopped.set())
@@ -202,8 +240,13 @@ def run_gateway(profile):
         lock = stack.enter_context(open("/run/lock/netscope-vpn.lock", "a"))
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         lan_interface = check_prerequisites(listen_ip, router_ip)
+        direct_interface = None
+        if direct_domains:
+            routes = json.loads(run("ip", "-j", "-4", "route", "show", "table", "main", "default", capture_output=True).stdout)
+            defaults = [route for route in routes if route.get("dev") and route["dev"] not in (PPP, TUN)]
+            direct_interface = min(defaults, key=lambda route: route.get("metric", 0))["dev"] if defaults else None
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="netscope-vpn-", dir="/run")))
-        ppp_dir, l2tp_config, sing_config = write_configs(directory, listen_ip, password, outbound)
+        ppp_dir, l2tp_config, sing_config = write_configs(directory, listen_ip, password, outbound, direct_domains, direct_interface)
         run("sing-box", "check", "-c", str(sing_config))
 
         run("nft", "-f", "-", input=firewall_rules(listen_ip, router_ip, lan_interface))
@@ -257,7 +300,9 @@ def run_gateway(profile):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", type=Path, help="the netscope-vpn.json profile from the web panel")
-    parser.add_argument("--status", action="store_true", help="print readiness and PPP status for this profile")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--status", action="store_true", help="print readiness and PPP status for this profile")
+    actions.add_argument("--stop", action="store_true", help="stop the gateway started with this profile path")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.exit(1, "Launch the gateway as root via sudo or WSL.\n")
@@ -265,6 +310,8 @@ def main():
     try:
         if args.status:
             print(json.dumps(gateway_status(args.profile)))
+        elif args.stop:
+            stop_gateway(args.profile)
         else:
             run_gateway(args.profile)
     except json.JSONDecodeError:

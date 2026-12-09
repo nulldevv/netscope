@@ -17,8 +17,11 @@ class IcmpAdapter(RouterAdapter):
     async def health_check(self) -> AdapterResult:
         windows = platform.system() == "Windows"
         command = ["ping", "-n" if windows else "-c", "1", "-w" if windows else "-W", "1000" if windows else "1", self.host]
+        creationflags = subprocess.CREATE_NO_WINDOW if windows else 0
         try:
-            proc = await asyncio.to_thread(subprocess.run, command, capture_output=True, timeout=3, check=False)
+            proc = await asyncio.to_thread(
+                subprocess.run, command, capture_output=True, timeout=3, check=False, creationflags=creationflags,
+            )
         except (OSError, subprocess.TimeoutExpired):
             return AdapterResult(False, reason="Could not run the local ping command")
         if proc.returncode not in (0, 1):
